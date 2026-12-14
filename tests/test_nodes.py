@@ -1,0 +1,154 @@
+"""Tests for the ComfyUI nodes: crop, stitch, debug overlay, part-matrix."""
+import os
+import sys
+import unittest
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from loader import load_nodes, make_keypoints, make_person  # noqa: E402
+
+h3 = load_nodes()
+
+W = H = 256
+N = 3
+
+
+def rand_images(n=N):
+    torch.manual_seed(0)
+    return torch.rand((n, H, W, 3))
+
+
+class TestMultiRefineCrop(unittest.TestCase):
+    def test_hands_variable_batch(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        crop = h3.H3MultiRefineCrop()
+        crops, xform, rep, cw, ch, fc = crop.execute(
+            imgs, kp, "hands", 2.5, 128, 128, 0.3, 0.5, 0.5, 15, True, 0.5)
+        # 2 hands per frame -> 2N crops
+        self.assertEqual(crops.shape[0], 2 * N)
+        self.assertEqual(len(xform["metas"]), 2 * N)
+        self.assertEqual(fc, N)
+        self.assertIn("hand L", rep)
+        self.assertIn("hand R", rep)
+
+    def test_offscreen_guard_skips(self):
+        imgs = rand_images()
+        # right hand off-screen
+        kp = make_keypoints(N, hand_r=(400, 60))
+        crop = h3.H3MultiRefineCrop()
+        crops, xform, rep, _, _, _ = crop.execute(
+            imgs, kp, "hands", 2.5, 128, 128, 0.3, 0.5, 0.5, 15, True, 0.5)
+        self.assertEqual(crops.shape[0], N)  # only left hand
+        self.assertIn("offscreen_skipped", rep)
+
+    def test_no_instances_placeholder(self):
+        imgs = rand_images()
+        kp = [{"people": [], "canvas_width": W, "canvas_height": H} for _ in range(N)]
+        crop = h3.H3MultiRefineCrop()
+        crops, xform, rep, _, _, _ = crop.execute(
+            imgs, kp, "hands", 2.5, 128, 128, 0.3, 0.5, 0.5, 15, True, 0.5)
+        self.assertEqual(crops.shape[0], 1)  # placeholder
+        self.assertEqual(len(xform["metas"]), 0)
+        self.assertIn("WARNING", rep)
+
+
+class TestMultiRefineStitch(unittest.TestCase):
+    def test_pastes_each_crop_back(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        crop = h3.H3MultiRefineCrop()
+        crops, xform, _, _, _, _ = crop.execute(
+            imgs, kp, "hands", 2.5, 128, 128, 0.3, 0.5, 0.5, 15, True, 0.5)
+        refined = torch.full_like(crops, 0.9)  # stand-in refine, distinct from base
+        stitch = h3.H3MultiRefineStitch()
+        (out,) = stitch.execute(imgs, refined, xform, 8, 12, False, 1.0)
+        self.assertEqual(out.shape, imgs.shape)
+        diff = (out - imgs).abs().sum(dim=(1, 2, 3))
+        self.assertTrue(all(d > 0 for d in diff.tolist()))
+
+    def test_background_untouched(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        crop = h3.H3MultiRefineCrop()
+        crops, xform, _, _, _, _ = crop.execute(
+            imgs, kp, "face", 2.5, 128, 128, 0.3, 0.5, 0.5, 15, True, 0.5)
+        refined = torch.full_like(crops, 0.9)
+        stitch = h3.H3MultiRefineStitch()
+        (out,) = stitch.execute(imgs, refined, xform, 0, 0, False, 1.0)
+        # a far corner should be unchanged (face is central)
+        self.assertAlmostEqual(float((out[0, 0, 0] - imgs[0, 0, 0]).abs().sum()), 0.0, places=4)
+
+
+class TestPoseDebugOverlay(unittest.TestCase):
+    def test_draws_and_reports(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        ov = h3.H3PoseDebugOverlay()
+        out, rep = ov.execute(imgs, kp, True, True, True, False, 3, True, True, 0.5, 0.5, 15, 0.3)
+        self.assertEqual(out.shape, imgs.shape)
+        self.assertTrue(float((out - imgs).abs().sum()) > 0)  # something drawn
+        self.assertIn("hands: drawn", rep)
+        self.assertIn("feet: drawn", rep)
+
+    def test_offscreen_skipped_in_report(self):
+        imgs = rand_images()
+        kp = make_keypoints(N, hand_r=(400, 60))
+        ov = h3.H3PoseDebugOverlay()
+        _, rep = ov.execute(imgs, kp, False, True, False, False, 3, True, True, 0.5, 0.5, 15, 0.3)
+        self.assertIn("offscreen_skipped", rep)
+
+
+class TestPartMatrixPack(unittest.TestCase):
+    def test_matrix_shape_and_cells(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        pack = h3.H3PartMatrixPack()
+        matrix, xform, rep, mw, mh, fc = pack.execute(
+            imgs, kp, 512, 256, 2.0, 0.3, 0.5, 15, True, 0.5, "gray")
+        self.assertEqual((mw, mh), (1024, 512))
+        self.assertEqual(matrix.shape, (N, 512, 1024, 3))
+        self.assertEqual(fc, N)
+        # face and a hand cell are filled (not the gray fill)
+        face_cell = matrix[0, 0:512, 0:512, :]
+        self.assertGreater(float(face_cell.std()), 0.01)
+        hand_cell = matrix[0, 0:256, 512:768, :]
+        self.assertGreater(float(hand_cell.std()), 0.01)
+
+    def test_offscreen_cell_stays_gray(self):
+        imgs = rand_images()
+        kp = make_keypoints(N, hand_r=(400, 60))
+        pack = h3.H3PartMatrixPack()
+        matrix, _, _, _, _, _ = pack.execute(
+            imgs, kp, 512, 256, 2.0, 0.3, 0.5, 15, True, 0.5, "gray")
+        handR_cell = matrix[0, 0:256, 768:1024, :]
+        self.assertAlmostEqual(float(handR_cell.mean()), 0.5, places=2)
+
+    def test_fill_color(self):
+        imgs = rand_images()
+        kp = [{"people": [], "canvas_width": W, "canvas_height": H} for _ in range(N)]
+        pack = h3.H3PartMatrixPack()
+        matrix, _, _, _, _, _ = pack.execute(
+            imgs, kp, 512, 256, 2.0, 0.3, 0.5, 15, True, 0.5, "black")
+        # no parts detected -> whole matrix is the black fill
+        self.assertAlmostEqual(float(matrix.mean()), 0.0, places=3)
+
+
+class TestPartMatrixUnstick(unittest.TestCase):
+    def test_pastes_parts_back(self):
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        pack = h3.H3PartMatrixPack()
+        matrix, xform, _, _, _, _ = pack.execute(
+            imgs, kp, 512, 256, 2.0, 0.3, 0.5, 15, True, 0.5, "gray")
+        refined = 1.0 - matrix  # stand-in refine
+        unstick = h3.H3PartMatrixUnstick()
+        (out,) = unstick.execute(imgs, refined, xform, 8, 12, False, 1.0)
+        self.assertEqual(out.shape, imgs.shape)
+        diff = (out - imgs).abs().sum(dim=(1, 2, 3))
+        self.assertTrue(all(d > 0 for d in diff.tolist()))
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,178 @@
+"""Tests for keypoint helpers and part-instance extraction."""
+import os
+import sys
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from loader import load_nodes, make_person, kp3  # noqa: E402
+
+h3 = load_nodes()
+
+W = H = 256
+
+
+class TestParseKeypoints(unittest.TestCase):
+    def test_list_passthrough(self):
+        data = [{"people": []}]
+        self.assertIs(h3._parse_keypoints(data), data)
+
+    def test_json_string(self):
+        import json
+        data = [{"people": [{"pose_keypoints_2d": []}]}]
+        parsed = h3._parse_keypoints(json.dumps(data))
+        self.assertEqual(len(parsed), 1)
+
+    def test_bad_json_returns_empty(self):
+        self.assertEqual(h3._parse_keypoints("{not json"), [])
+
+    def test_dict_wrapped(self):
+        d = {"people": [{"pose_keypoints_2d": []}]}
+        self.assertEqual(h3._parse_keypoints(d), [d])
+
+    def test_none_returns_empty(self):
+        self.assertEqual(h3._parse_keypoints(None), [])
+
+
+class TestPickPerson(unittest.TestCase):
+    def test_picks_most_keypoints(self):
+        few = {"pose_keypoints_2d": [1, 1, 0.9, 2, 2, 0.9]}          # 2 triplets
+        many_pose = []
+        for i in range(10):
+            many_pose += kp3(i, i, 0.9)                                # 10 triplets
+        many = {"pose_keypoints_2d": many_pose}
+        frame = {"people": [few, many]}
+        self.assertIs(h3._pick_person(frame), many)
+
+    def test_empty_people(self):
+        self.assertIsNone(h3._pick_person({"people": []}))
+        self.assertIsNone(h3._pick_person({}))
+
+
+class TestLooksNormalized(unittest.TestCase):
+    def test_absolute(self):
+        self.assertFalse(h3._looks_normalized([100, 200, 0.9]))
+
+    def test_normalized(self):
+        self.assertTrue(h3._looks_normalized([0.5, 0.4, 0.9]))
+
+    def test_empty(self):
+        self.assertFalse(h3._looks_normalized([]))
+
+
+class TestBboxFromTriplets(unittest.TestCase):
+    def test_bbox_and_confidence(self):
+        # one low-conf point excluded
+        t = [10, 20, 0.9, 30, 40, 0.1, 50, 60, 0.8]
+        box = h3._bbox_from_triplets(t, 0.3, W, H, False)
+        self.assertEqual(box, (10, 20, 50, 60))
+
+    def test_all_low_conf_returns_none(self):
+        t = [10, 20, 0.1]
+        self.assertIsNone(h3._bbox_from_triplets(t, 0.3, W, H, False))
+
+    def test_normalize_scales(self):
+        t = [0.5, 0.5, 0.9]
+        box = h3._bbox_from_triplets(t, 0.3, W, H, True)
+        self.assertEqual(box, (128, 128, 128, 128))
+
+
+class TestExpandFaceBox(unittest.TestCase):
+    def test_forehead_expansion(self):
+        # face box 60 tall, 40 wide (within frame); margin 0.5 -> top -30, bottom +7.5, sides -10/+10
+        box = h3._expand_face_box((100, 150, 140, 210), 0.5, W, H)
+        self.assertAlmostEqual(box[1], 120.0)   # top
+        self.assertAlmostEqual(box[3], 217.5)   # bottom
+        self.assertAlmostEqual(box[0], 90.0)    # left
+        self.assertAlmostEqual(box[2], 150.0)   # right
+
+    def test_clamped_to_frame(self):
+        box = h3._expand_face_box((0, 0, 40, 40), 0.5, W, H)
+        self.assertGreaterEqual(box[0], 0.0)
+        self.assertGreaterEqual(box[1], 0.0)
+
+
+class TestBoxVisible(unittest.TestCase):
+    def test_inside(self):
+        self.assertTrue(h3._box_visible((10, 10, 50, 50), W, H, 0.5))
+
+    def test_outside(self):
+        self.assertFalse(h3._box_visible((400, 400, 500, 500), W, H, 0.5))
+
+    def test_partial_below_threshold(self):
+        # box mostly off the right edge: only ~10% inside
+        self.assertFalse(h3._box_visible((230, 10, 330, 50), W, H, 0.5))
+
+    def test_partial_above_threshold(self):
+        self.assertTrue(h3._box_visible((200, 10, 300, 50), W, H, 0.5))
+
+
+class TestMatrixCells(unittest.TestCase):
+    def test_face_left_layout(self):
+        cells = h3._matrix_cells(512, 256)
+        self.assertEqual(cells["face"], (0, 0, 512, 512))
+        self.assertEqual(cells["hand L"], (512, 0, 768, 256))
+        self.assertEqual(cells["hand R"], (768, 0, 1024, 256))
+        self.assertEqual(cells["foot L"], (512, 256, 768, 512))
+        self.assertEqual(cells["foot R"], (768, 256, 1024, 512))
+
+    def test_round32(self):
+        self.assertEqual(h3._round32(1024), 1024)
+        self.assertEqual(h3._round32(100), 128)
+        self.assertEqual(h3._round32(0), 0)
+
+
+class TestPartInstances(unittest.TestCase):
+    def test_person_single_instance(self):
+        insts = h3._part_instances(make_person(), "person", 0.3, W, H)
+        self.assertEqual(len(insts), 1)
+        self.assertEqual(insts[0]["name"], "person")
+
+    def test_hands_two_separate(self):
+        insts = h3._part_instances(make_person(), "hands", 0.3, W, H)
+        names = [i["name"] for i in insts]
+        self.assertEqual(sorted(names), ["hand L", "hand R"])
+        # left hand box is left of right hand box
+        by_name = {i["name"]: i["box"] for i in insts}
+        self.assertLess(by_name["hand L"][0], by_name["hand R"][0])
+
+    def test_feet_two_separate(self):
+        insts = h3._part_instances(make_person(), "feet", 0.3, W, H)
+        names = [i["name"] for i in insts]
+        self.assertEqual(sorted(names), ["foot L", "foot R"])
+        by_name = {i["name"]: i["box"] for i in insts}
+        # foot R (right side) is right of foot L
+        self.assertGreater(by_name["foot R"][0], by_name["foot L"][0])
+
+    def test_face_accepted_with_enough_landmarks(self):
+        insts = h3._part_instances(make_person(face_conf=0.9, n_face_kp=40), "face", 0.3, W, H,
+                                   0.5, 0.5, 15)
+        self.assertEqual(len(insts), 1)
+        self.assertEqual(insts[0]["name"], "face")
+
+    def test_face_rejected_low_confidence(self):
+        # landmarks below face_confidence -> not counted
+        insts = h3._part_instances(make_person(face_conf=0.1, n_face_kp=40), "face", 0.3, W, H,
+                                   0.5, 0.5, 15)
+        self.assertEqual(len(insts), 0)
+
+    def test_face_rejected_too_few_landmarks(self):
+        insts = h3._part_instances(make_person(face_conf=0.9, n_face_kp=5), "face", 0.3, W, H,
+                                   0.5, 0.5, 15)
+        self.assertEqual(len(insts), 0)
+
+    def test_face_rejected_whole_frame(self):
+        # high-conf landmarks spread across the whole frame -> size safety net
+        fkp = []
+        for i in range(40):
+            fkp += kp3(760.0 * (i % 40) / 39.0, 760.0 * ((i * 7) % 40) / 39.0, 0.9)
+        p = make_person()
+        p["face_keypoints_2d"] = fkp
+        insts = h3._part_instances(p, "face", 0.3, W, H, 0.5, 0.5, 15)
+        self.assertEqual(len(insts), 0)
+
+    def test_no_person_returns_empty(self):
+        self.assertEqual(h3._part_instances(None, "hands", 0.3, W, H), [])
+
+
+if __name__ == "__main__":
+    unittest.main()
