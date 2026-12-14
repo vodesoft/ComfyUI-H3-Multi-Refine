@@ -386,38 +386,27 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
         return
     sx = cw / cbw
     sy = ch / cbh
-    px1 = (part_box[0] - cbx1) * sx
-    py1 = (part_box[1] - cby1) * sy
-    px2 = (part_box[2] - cbx1) * sx
-    py2 = (part_box[3] - cby1) * sy
 
     d = mask_dilation
-    # mask_dilation is in SOURCE pixels (same scale as `feather`). Convert it to
-    # cell pixels for the extraction so the extracted region matches the paste
-    # region exactly; using the raw value in both scales stretches the content
-    # by the cell upscale factor (sx/sy), causing zoom/misalignment artifacts.
-    dx_cell = d * sx
-    dy_cell = d * sy
-    rx1 = int(max(0, math.floor(px1 - dx_cell)))
-    ry1 = int(max(0, math.floor(py1 - dy_cell)))
-    rx2 = int(min(cw, math.ceil(px2 + dx_cell)))
-    ry2 = int(min(ch, math.ceil(py2 + dy_cell)))
-    if rx2 <= rx1 or ry2 <= ry1:
-        return
-    part_refined = refined[ry1:ry2, rx1:rx2, :]
-
-    src_w = max(1, int(round(px2 - px1 + 2 * dx_cell)))
-    src_h = max(1, int(round(py2 - py1 + 2 * dy_cell)))
-    part_refined = part_refined.unsqueeze(0).permute(0, 3, 1, 2)
-    part_refined = F.interpolate(part_refined, size=(src_h, src_w), mode="bilinear", align_corners=False)
-    part_refined = part_refined.permute(0, 2, 3, 1).squeeze(0).clamp(0.0, 1.0)
-
+    # Paste region in SOURCE pixels, clamped to the frame.
     dx1 = int(max(0, math.floor(part_box[0] - d)))
     dy1 = int(max(0, math.floor(part_box[1] - d)))
     dx2 = int(min(W, math.ceil(part_box[2] + d)))
     dy2 = int(min(H, math.ceil(part_box[3] + d)))
     if dx2 <= dx1 or dy2 <= dy1:
         return
+    # Extraction in CELL pixels, derived from the frame-clamped paste region so
+    # the two always correspond. Clamping the extraction to the cell bounds alone
+    # would let it reach into the crop's out-of-frame fill (grey) when the part is
+    # near an edge, pasting a grey block over the part.
+    rx1 = int(max(0, math.floor((dx1 - cbx1) * sx)))
+    ry1 = int(max(0, math.floor((dy1 - cby1) * sy)))
+    rx2 = int(min(cw, math.ceil((dx2 - cbx1) * sx)))
+    ry2 = int(min(ch, math.ceil((dy2 - cby1) * sy)))
+    if rx2 <= rx1 or ry2 <= ry1:
+        return
+    part_refined = refined[ry1:ry2, rx1:rx2, :]
+
     dst_h, dst_w = dy2 - dy1, dx2 - dx1
     if part_refined.shape[0] != dst_h or part_refined.shape[1] != dst_w:
         part_refined = F.interpolate(
