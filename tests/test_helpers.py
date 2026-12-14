@@ -189,35 +189,13 @@ class TestPartInstances(unittest.TestCase):
         p["pose_keypoints_2d"] = pose
 
         # foot_confidence lowered explicitly: weak toes are included only when the
-        # threshold is relaxed (default 0.3 would drop them to avoid false positives).
+        # threshold is relaxed (the default would drop them to avoid false positives).
         insts = h3._part_instances(p, "feet", 0.3, W, H, foot_confidence=0.1)
         by_name = {i["name"]: i["box"] for i in insts}
         self.assertIn("foot R", by_name)
         box = by_name["foot R"]
         self.assertGreaterEqual(box[2], 125.0, "foot box misses the toes (x)")
         self.assertGreaterEqual(box[3], 180.0, "foot box misses the toes (y)")
-
-    def test_foot_box_enlarged_by_foot_margin(self):
-        """With no toe keypoints detected, foot_margin still enlarges the box so
-        it covers the foot extent instead of collapsing to the ankle."""
-        p = make_person()
-        pose = [0.0] * 72  # 24 triplets, zero confidence by default
-
-        def set_kp(idx, x, y, c):
-            pose[idx * 3], pose[idx * 3 + 1], pose[idx * 3 + 2] = x, y, c
-
-        set_kp(10, 100.0, 150.0, 0.9)   # RAnkle only; toes absent (conf 0)
-        p["pose_keypoints_2d"] = pose
-
-        insts = h3._part_instances(p, "feet", 0.3, W, H, foot_confidence=0.1, foot_margin=40)
-        by_name = {i["name"]: i["box"] for i in insts}
-        self.assertIn("foot R", by_name)
-        box = by_name["foot R"]
-        # ankle-only box grown by 40px each side -> (60,110,140,190)
-        self.assertAlmostEqual(box[0], 60.0, places=1)
-        self.assertAlmostEqual(box[1], 110.0, places=1)
-        self.assertAlmostEqual(box[2], 140.0, places=1)
-        self.assertAlmostEqual(box[3], 190.0, places=1)
 
     def test_no_person_returns_empty(self):
         self.assertEqual(h3._part_instances(None, "hands", 0.3, W, H), [])

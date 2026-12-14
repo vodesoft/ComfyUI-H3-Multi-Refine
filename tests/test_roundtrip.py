@@ -79,7 +79,7 @@ def roundtrip(video, kp, smooth_window=5):
     """pack -> unstick with the matrix fed back as its own refined input."""
     pack = h3.H3PartMatrixPack()
     matrix, xform, rep, mw, mh, fc = pack.execute(
-        video, kp, 512, 256, 2.0, 32, smooth_window, 0.3, 0.5, 0.1, 40, 15, True, 0.5, "gray")
+        video, kp, 512, 256, 1.5, 2.0, 2.0, 32, smooth_window, 0.3, 0.5, 0.1, 15, True, 0.5, "gray")
     unstick = h3.H3PartMatrixUnstick()
     (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
     return out, xform
@@ -141,7 +141,7 @@ class TestRoundTrip(unittest.TestCase):
             video = make_uniform_video(n=2, h=H2, w=W2, color=bg)
             pack = h3.H3PartMatrixPack()
             matrix, xform, rep, mw, mh, fc = pack.execute(
-                video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 0.1, 40, 15, True, 0.5, fill)
+                video, kp, 512, 256, 1.5, 2.0, 2.0, 32, 1, 0.3, 0.5, 0.1, 15, True, 0.5, fill)
             unstick = h3.H3PartMatrixUnstick()
             (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
             dev = float((out - video).abs().max())
@@ -163,7 +163,7 @@ class TestRoundTrip(unittest.TestCase):
             video = make_uniform_video(n=2, h=H2, w=W2, color=bg)
             pack = h3.H3PartMatrixPack()
             matrix, xform, rep, mw, mh, fc = pack.execute(
-                video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 0.1, 40, 15, True, 0.5, fill)
+                video, kp, 512, 256, 1.5, 2.0, 2.0, 32, 1, 0.3, 0.5, 0.1, 15, True, 0.5, fill)
             unstick = h3.H3PartMatrixUnstick()
             (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
             dev = float((out - video).abs().max())
@@ -181,7 +181,7 @@ class TestRoundTrip(unittest.TestCase):
         kp = make_keypoints(1, W=W2, H=H2)
         pack = h3.H3PartMatrixPack()
         matrix, xform, rep, mw, mh, fc = pack.execute(
-            video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 0.1, 40, 15, True, 0.5, "gray")
+            video, kp, 512, 256, 1.5, 2.0, 2.0, 32, 1, 0.3, 0.5, 0.1, 15, True, 0.5, "gray")
         # Craft a "refined" matrix: paint the face cell with a distinct colour.
         refined = matrix.clone()
         cell = xform["cells"]["face"]
