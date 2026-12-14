@@ -236,6 +236,31 @@ class TestRoundTrip(unittest.TestCase):
         self.assertLess(abs(top_mid - bg), 0.05,
                         f"interior top-edge pixel {top_mid:.3f} should fade to original ({bg})")
 
+    def test_no_fade_at_top_screen_border_when_square_is_clamped(self):
+        """Same guarantee as the bottom case, mirrored: a square clipped at the TOP
+        screen edge (e.g. a face near the frame top) must stay full strength there,
+        while its interior bottom edge still fades. Guards the symmetry of the fix."""
+        W = H = 128
+        bg, refined_val = 0.2, 0.9
+        out = torch.full((1, H, W, 3), bg)
+        # Crop square extends above the frame -> top side clamps to 0.
+        crop_box = (8.0, -20.0, 120.0, 100.0)
+        cw, ch = 112, 120  # sx = sy = 1, so no resampling
+        refined = torch.full((ch, cw, 3), refined_val)
+        part_box = (40.0, 20.0, 88.0, 60.0)  # unused by square paste
+        h3._paste_region(out, 0, part_box, crop_box, refined, cw, ch, W, H,
+                         32, 12, False, 1.0)
+
+        # Top screen border (clamped side), horizontally centred: full strength.
+        top_mid = float(out[0, 0, W // 2].mean())
+        self.assertGreater(top_mid, 0.8,
+                           f"top screen-border pixel {top_mid:.3f} should be full-strength "
+                           f"refined ({refined_val}), not faded")
+        # Interior bottom edge: still fades to the original background.
+        bottom_mid = float(out[0, 99, W // 2].mean())
+        self.assertLess(abs(bottom_mid - bg), 0.05,
+                        f"interior bottom-edge pixel {bottom_mid:.3f} should fade to original ({bg})")
+
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
         video = make_pattern_grid_video()
