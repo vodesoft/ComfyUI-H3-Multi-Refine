@@ -554,14 +554,177 @@ class H3PoseDebugOverlay:
         return (out, "\n".join(report))
 
 
+# ---------------------------------------------------------------------------
+# Part-Matrix pack / unstick
+#
+# Instead of refining each part as a separate crop (N parts x frames H3 passes),
+# pack every part of a frame into ONE "matrix" frame (a grid), refine that single
+# frame once, then unpack and stitch each part back. The face gets a larger cell
+# than the hands/feet. Layout (face_left): face cell on the left, hands+feet in a
+# 2x2 block on the right.
+# ---------------------------------------------------------------------------
+
+def _round32(x):
+    return int(((x + 31) // 32) * 32)
+
+
+def _matrix_cells(face_cell, limb_cell):
+    """face_left layout: face cell on the left, hands+feet in a 2x2 block right."""
+    fc, lc = face_cell, limb_cell
+    return {
+        "face":   (0,       0,       fc,          fc),
+        "hand L": (fc,      0,       fc + lc,     lc),
+        "hand R": (fc + lc, 0,       fc + 2 * lc, lc),
+        "foot L": (fc,      lc,      fc + lc,     2 * lc),
+        "foot R": (fc + lc, lc,      fc + 2 * lc, 2 * lc),
+    }
+
+
+def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp,
+                         offscreen_guard, min_visible):
+    """{name: box} for face, hand L, hand R, foot L, foot R (off-screen guarded)."""
+    result = {}
+    if person is None:
+        return result
+    for inst in _part_instances(person, "face", confidence, W, H, 0.5, face_confidence, min_face_kp):
+        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
+            result["face"] = inst["box"]
+    for inst in _part_instances(person, "hands", confidence, W, H):
+        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
+            result[inst["name"]] = inst["box"]
+    for inst in _part_instances(person, "feet", confidence, W, H):
+        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
+            result[inst["name"]] = inst["box"]
+    return result
+
+
+class H3PartMatrixPack:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "images": ("IMAGE",),
+                "keypoints": ("POSE_KEYPOINT",),
+                "face_cell": ("INT", {"default": 512, "min": 128, "max": 1024, "step": 32,
+                    "tooltip": "Face cell size (px). The face gets more space than the limbs."}),
+                "limb_cell": ("INT", {"default": 256, "min": 64, "max": 512, "step": 32,
+                    "tooltip": "Hand/foot cell size (px)."}),
+                "crop_factor": ("FLOAT", {"default": 2.0, "min": 1.2, "max": 8.0, "step": 0.1,
+                    "tooltip": "Crop side as a multiple of the part box."}),
+                "confidence": ("FLOAT", {"default": 0.3, "min": 0.05, "max": 0.95, "step": 0.05}),
+                "face_confidence": ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.05}),
+                "min_face_kp": ("INT", {"default": 15, "min": 0, "max": 68, "step": 1}),
+                "offscreen_guard": ("BOOLEAN", {"default": True}),
+                "min_visible": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05}),
+                "fill": (["gray", "black", "white"], {"default": "gray",
+                    "tooltip": "Fill colour for cells whose part is not detected."}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE", "H3PARTMATRIX_XFORM", "STRING", "INT", "INT", "INT")
+    RETURN_NAMES = ("matrix", "transform", "report", "matrix_w", "matrix_h", "frame_count")
+    FUNCTION = "execute"
+    CATEGORY = "MiniMax H3/Multi Refine"
+
+    def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, confidence,
+                face_confidence, min_face_kp, offscreen_guard, min_visible, fill):
+        data = _parse_keypoints(keypoints)
+        N, H, W, C = images.shape
+        cells = _matrix_cells(face_cell, limb_cell)
+        mw = _round32(face_cell + 2 * limb_cell)
+        mh = _round32(max(face_cell, 2 * limb_cell))
+        fill_val = {"gray": 0.5, "black": 0.0, "white": 1.0}[fill]
+
+        matrix_frames, part_meta_per_frame = [], []
+        counts = {}
+        for i in range(N):
+            frame = data[i] if i < len(data) else {}
+            person = _pick_person(frame)
+            insts = _all_named_instances(person, confidence, W, H, face_confidence,
+                                         min_face_kp, offscreen_guard, min_visible)
+            mat = torch.full((mh, mw, C), fill_val, device=images.device, dtype=images.dtype)
+            meta = {}
+            for name, (cx1, cy1, cx2, cy2) in cells.items():
+                box = insts.get(name)
+                if box is None:
+                    continue
+                crop_box = _expand_bbox(box, crop_factor, W, H)
+                cw, ch = cx2 - cx1, cy2 - cy1
+                mat[cy1:cy2, cx1:cx2, :] = _crop_resize(images[i], crop_box, cw, ch)
+                meta[name] = (crop_box, box)
+                counts[name] = counts.get(name, 0) + 1
+            matrix_frames.append(mat)
+            part_meta_per_frame.append(meta)
+
+        matrix = torch.stack(matrix_frames, dim=0)
+        transform = {
+            "matrix_size": (mw, mh),
+            "cells": cells,
+            "part_meta": part_meta_per_frame,
+            "src_size": (W, H),
+            "frames": N,
+        }
+        report = [f"H3PartMatrixPack: frames={N} src={W}x{H} matrix={mw}x{mh} "
+                  f"face_cell={face_cell} limb_cell={limb_cell}"]
+        counts_str = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
+        report.append(f"packed [{counts_str}]")
+        return matrix, transform, "\n".join(report), mw, mh, N
+
+
+class H3PartMatrixUnstick:
+    @classmethod
+    def INPUT_TYPES(cls):
+        return {
+            "required": {
+                "base_images": ("IMAGE",),
+                "refined_matrix": ("IMAGE",),
+                "transform": ("H3PARTMATRIX_XFORM",),
+                "feather": ("INT", {"default": 8, "min": 0, "max": 128, "step": 2,
+                    "tooltip": "Gaussian blur radius on the paste mask, in source pixels."}),
+                "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2}),
+                "colour_match": ("BOOLEAN", {"default": True}),
+                "blend": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
+            },
+        }
+
+    RETURN_TYPES = ("IMAGE",)
+    RETURN_NAMES = ("images",)
+    FUNCTION = "execute"
+    CATEGORY = "MiniMax H3/Multi Refine"
+
+    def execute(self, base_images, refined_matrix, transform, feather, mask_dilation,
+                colour_match, blend):
+        N, H, W, C = base_images.shape
+        cells = transform["cells"]
+        part_meta = transform["part_meta"]
+
+        out = base_images.clone()
+        for i in range(N):
+            meta = part_meta[i] if i < len(part_meta) else {}
+            for name, (crop_box, part_box) in meta.items():
+                cell = cells.get(name)
+                if cell is None:
+                    continue
+                cx1, cy1, cx2, cy2 = cell
+                cw, ch = cx2 - cx1, cy2 - cy1
+                cell_tensor = refined_matrix[i, cy1:cy2, cx1:cx2, :]
+                _paste_region(out, i, part_box, crop_box, cell_tensor, cw, ch, W, H,
+                              feather, mask_dilation, colour_match, blend)
+        return (out,)
+
+
 NODE_CLASS_MAPPINGS = {
     "H3MultiRefineCrop": H3MultiRefineCrop,
     "H3MultiRefineStitch": H3MultiRefineStitch,
     "H3PoseDebugOverlay": H3PoseDebugOverlay,
+    "H3PartMatrixPack": H3PartMatrixPack,
+    "H3PartMatrixUnstick": H3PartMatrixUnstick,
 }
 
 NODE_DISPLAY_NAME_MAPPINGS = {
     "H3MultiRefineCrop": "H3 Multi-Refine Crop (DWPose)",
     "H3MultiRefineStitch": "H3 Multi-Refine Stitch",
     "H3PoseDebugOverlay": "H3 Pose Debug Overlay (DWPose)",
+    "H3PartMatrixPack": "H3 Part Matrix Pack",
+    "H3PartMatrixUnstick": "H3 Part Matrix Unstick",
 }
