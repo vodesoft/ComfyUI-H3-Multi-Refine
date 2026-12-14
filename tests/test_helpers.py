@@ -174,5 +174,43 @@ class TestPartInstances(unittest.TestCase):
         self.assertEqual(h3._part_instances(None, "hands", 0.3, W, H), [])
 
 
+class TestAspectBox(unittest.TestCase):
+    def test_wide_box_grows_height_to_square(self):
+        x1, y1, x2, y2 = h3._aspect_box((0, 0, 100, 50), 1.0)
+        self.assertAlmostEqual(x2 - x1, 100.0)
+        self.assertAlmostEqual(y2 - y1, 100.0)
+        self.assertAlmostEqual((y1 + y2) / 2.0, 25.0)  # centered
+
+    def test_tall_box_grows_width_to_square(self):
+        x1, y1, x2, y2 = h3._aspect_box((0, 0, 50, 100), 1.0)
+        self.assertAlmostEqual(x2 - x1, 100.0)
+        self.assertAlmostEqual(y2 - y1, 100.0)
+        self.assertAlmostEqual((x1 + x2) / 2.0, 25.0)
+
+    def test_non_square_aspect_preserved(self):
+        x1, y1, x2, y2 = h3._aspect_box((0, 0, 100, 50), 2.0)
+        self.assertAlmostEqual((x2 - x1) / (y2 - y1), 2.0)
+
+    def test_grow_box(self):
+        self.assertEqual(h3._grow_box((10, 10, 20, 20), 5), (5, 5, 25, 25))
+
+
+class TestCropResizePadded(unittest.TestCase):
+    def test_out_of_frame_region_filled(self):
+        import torch
+        img = torch.rand((64, 64, 3))
+        # box extends outside the frame on top/left -> black fill there
+        out = h3._crop_resize_padded(img, (-32, -32, 32, 32), 64, 64, 0.0)
+        self.assertEqual(tuple(out.shape), (64, 64, 3))
+        self.assertAlmostEqual(float(out[0:32, 0:32, :].mean()), 0.0, places=3)
+        self.assertGreater(float(out[32:64, 32:64, :].mean()), 0.0)
+
+    def test_fully_inside_frame_unchanged_fill(self):
+        import torch
+        img = torch.rand((64, 64, 3))
+        out = h3._crop_resize_padded(img, (10, 10, 30, 30), 32, 32, 0.5)
+        self.assertEqual(tuple(out.shape), (32, 32, 3))
+
+
 if __name__ == "__main__":
     unittest.main()

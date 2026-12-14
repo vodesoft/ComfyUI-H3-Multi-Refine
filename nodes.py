@@ -208,20 +208,47 @@ def _expand_bbox(bbox, crop_factor, W, H):
     return (nx1, ny1, nx2, ny2)
 
 
-def _crop_resize(img, box, cw, ch):
-    """Crop img [H,W,C] (float 0-1) at box (float px) and resize to (cw,ch)."""
+def _grow_box(box, margin):
+    """Grow the box by `margin` px on all sides (no clamping)."""
     x1, y1, x2, y2 = box
-    ix1, iy1 = int(round(x1)), int(round(y1))
-    ix2, iy2 = int(round(x2)), int(round(y2))
+    return (x1 - margin, y1 - margin, x2 + margin, y2 + margin)
+
+
+def _aspect_box(box, aspect):
+    """Expand the box around its center so width/height == aspect (no clamping).
+
+    Used to match the crop to the destination cell's aspect ratio WITHOUT
+    stretching: the shorter side is extended, the longer side is kept.
+    """
+    x1, y1, x2, y2 = box
+    bw, bh = x2 - x1, y2 - y1
+    cx, cy = (x1 + x2) / 2.0, (y1 + y2) / 2.0
+    if bw >= bh * aspect:
+        nh = bw / aspect
+        return (x1, cy - nh / 2.0, x2, cy + nh / 2.0)
+    nw = bh * aspect
+    return (cx - nw / 2.0, y1, cx + nw / 2.0, y2)
+
+
+def _crop_resize_padded(img, box, cw, ch, fill_val):
+    """Crop img [H,W,C] (float 0-1) at box (float px, may extend outside the
+    frame), fill the out-of-frame region with `fill_val`, resize to (cw,ch).
+
+    The box aspect ratio is preserved: callers square/aspect-match the box
+    first, so no stretching happens here.
+    """
+    x1, y1, x2, y2 = box
     H, W = img.shape[0], img.shape[1]
-    ix1, iy1 = max(0, ix1), max(0, iy1)
-    ix2, iy2 = min(W, ix2), min(H, iy2)
-    if ix2 <= ix1 or iy2 <= iy1:
-        crop = torch.zeros((max(1, iy2 - iy1), max(1, ix2 - ix1), img.shape[2]))
-    else:
-        crop = img[iy1:iy2, ix1:ix2, :]
-    crop = crop.unsqueeze(0).permute(0, 3, 1, 2)
-    resized = F.interpolate(crop, size=(ch, cw), mode="bilinear", align_corners=False)
+    ix1, iy1 = int(math.floor(x1)), int(math.floor(y1))
+    ix2, iy2 = int(math.ceil(x2)), int(math.ceil(y2))
+    canvas = torch.full((max(1, iy2 - iy1), max(1, ix2 - ix1), img.shape[2]),
+                        fill_val, device=img.device, dtype=img.dtype)
+    px1, py1 = max(0, ix1), max(0, iy1)
+    px2, py2 = min(W, ix2), min(H, iy2)
+    if px2 > px1 and py2 > py1:
+        canvas[py1 - iy1:py2 - iy1, px1 - ix1:px2 - ix1, :] = img[py1:py2, px1:px2, :]
+    resized = F.interpolate(canvas.unsqueeze(0).permute(0, 3, 1, 2), size=(ch, cw),
+                            mode="bilinear", align_corners=False)
     return resized.permute(0, 2, 3, 1).squeeze(0).clamp(0.0, 1.0)
 
 
@@ -240,6 +267,9 @@ class H3MultiRefineCrop:
                 "crop_factor": ("FLOAT", {"default": 2.5, "min": 1.2, "max": 8.0, "step": 0.1,
                     "tooltip": "Crop side as a multiple of the part bounding box. 2.0-3.0 keeps the "
                                "part large in the canvas while leaving context for a clean seam."}),
+                "fade_margin": ("INT", {"default": 32, "min": 0, "max": 256, "step": 2,
+                    "tooltip": "Extra space (source px) around the crop so the stitch feather/fade zone "
+                               "lies outside the part instead of eating into it."}),
                 "canvas_width": ("INT", {"default": 768, "min": 128, "max": 1344, "step": 32}),
                 "canvas_height": ("INT", {"default": 768, "min": 128, "max": 1344, "step": 32}),
                 "confidence": ("FLOAT", {"default": 0.3, "min": 0.05, "max": 0.95, "step": 0.05,
@@ -267,7 +297,7 @@ class H3MultiRefineCrop:
     FUNCTION = "execute"
     CATEGORY = "MiniMax H3/Multi Refine"
 
-    def execute(self, images, keypoints, part, crop_factor, canvas_width, canvas_height,
+    def execute(self, images, keypoints, part, crop_factor, fade_margin, canvas_width, canvas_height,
                 confidence, face_margin, face_confidence, min_face_kp, offscreen_guard, min_visible):
         data = _parse_keypoints(keypoints)
         N, H, W, C = images.shape
@@ -286,7 +316,10 @@ class H3MultiRefineCrop:
                     skipped_offscreen += 1
                     continue
                 crop_box = _expand_bbox(box, crop_factor, W, H)
-                crops.append(_crop_resize(images[i], crop_box, canvas_width, canvas_height))
+                crop_box = _grow_box(crop_box, fade_margin)
+                # Match the canvas aspect WITHOUT stretching: extend the shorter side.
+                crop_box = _aspect_box(crop_box, canvas_width / canvas_height)
+                crops.append(_crop_resize_padded(images[i], crop_box, canvas_width, canvas_height, 0.5))
                 metas.append((i, box, crop_box))
                 per_part[inst["name"]] = per_part.get(inst["name"], 0) + 1
 
@@ -611,6 +644,9 @@ class H3PartMatrixPack:
                     "tooltip": "Hand/foot cell size (px)."}),
                 "crop_factor": ("FLOAT", {"default": 2.0, "min": 1.2, "max": 8.0, "step": 0.1,
                     "tooltip": "Crop side as a multiple of the part box."}),
+                "fade_margin": ("INT", {"default": 32, "min": 0, "max": 256, "step": 2,
+                    "tooltip": "Extra space (source px) around the crop so the unstick feather/fade zone "
+                               "lies outside the part instead of eating into it."}),
                 "confidence": ("FLOAT", {"default": 0.3, "min": 0.05, "max": 0.95, "step": 0.05}),
                 "face_confidence": ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.05}),
                 "min_face_kp": ("INT", {"default": 15, "min": 0, "max": 68, "step": 1}),
@@ -626,7 +662,7 @@ class H3PartMatrixPack:
     FUNCTION = "execute"
     CATEGORY = "MiniMax H3/Multi Refine"
 
-    def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, confidence,
+    def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, fade_margin, confidence,
                 face_confidence, min_face_kp, offscreen_guard, min_visible, fill):
         data = _parse_keypoints(keypoints)
         N, H, W, C = images.shape
@@ -649,8 +685,12 @@ class H3PartMatrixPack:
                 if box is None:
                     continue
                 crop_box = _expand_bbox(box, crop_factor, W, H)
+                crop_box = _grow_box(crop_box, fade_margin)
                 cw, ch = cx2 - cx1, cy2 - cy1
-                mat[cy1:cy2, cx1:cx2, :] = _crop_resize(images[i], crop_box, cw, ch)
+                # Match the cell aspect WITHOUT stretching: extend the shorter side,
+                # pad out-of-frame regions with the fill colour.
+                crop_box = _aspect_box(crop_box, cw / ch)
+                mat[cy1:cy2, cx1:cx2, :] = _crop_resize_padded(images[i], crop_box, cw, ch, fill_val)
                 meta[name] = (crop_box, box)
                 counts[name] = counts.get(name, 0) + 1
             matrix_frames.append(mat)
