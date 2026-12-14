@@ -195,6 +195,49 @@ class TestAspectBox(unittest.TestCase):
         self.assertEqual(h3._grow_box((10, 10, 20, 20), 5), (5, 5, 25, 25))
 
 
+class TestSmoothTracks(unittest.TestCase):
+    def test_window_one_is_identity(self):
+        tracks = [{"hand L": (0, 0, 10, 10)}, {"hand L": (1, 1, 11, 11)}]
+        self.assertEqual(h3._smooth_tracks(tracks, 1), tracks)
+
+    def test_jitter_is_reduced(self):
+        # alternating +-5 px jitter around a static box (center frame exact)
+        tracks = []
+        for i in range(9):
+            d = 0 if i == 4 else (5 if i % 2 == 0 else -5)
+            tracks.append({"hand L": (100 + d, 100 + d, 120 + d, 120 + d)})
+        smoothed = h3._smooth_tracks(tracks, 5)
+        raw_var = sum((t["hand L"][0] - 100) ** 2 for t in tracks)
+        sm_var = sum((t["hand L"][0] - 100) ** 2 for t in smoothed)
+        self.assertLess(sm_var, raw_var)
+        # center frame stays exactly at the true position
+        self.assertAlmostEqual(smoothed[4]["hand L"][0], 100.0, places=6)
+
+    def test_gap_interpolation(self):
+        # detected only on frames 0 and 4 -> middle frames stay absent, but the
+        # detected frames are smoothed using the interpolated trajectory
+        tracks = [{"hand L": (0, 0, 10, 10)}, {}, {}, {}, {"hand L": (40, 0, 50, 10)}]
+        smoothed = h3._smooth_tracks(tracks, 3)
+        for i in range(1, 4):
+            self.assertNotIn("hand L", smoothed[i])
+        # frame 0's smoothed box is pulled toward the interpolated frame 1
+        self.assertGreater(smoothed[0]["hand L"][0], 0.0)
+        self.assertLess(smoothed[0]["hand L"][0], 10.0)
+
+    def test_edges_held(self):
+        # detected only on frame 2 -> its smoothed box uses held neighbours
+        tracks = [{}, {}, {"hand L": (20, 20, 30, 30)}, {}, {}]
+        smoothed = h3._smooth_tracks(tracks, 3)
+        self.assertEqual(smoothed[2]["hand L"], (20, 20, 30, 30))
+        self.assertNotIn("hand L", smoothed[0])
+        self.assertNotIn("hand L", smoothed[4])
+
+    def test_absent_frames_stay_absent(self):
+        tracks = [{"hand L": (0, 0, 10, 10)}, {}, {"hand L": (0, 0, 10, 10)}]
+        smoothed = h3._smooth_tracks(tracks, 3)
+        self.assertNotIn("hand L", smoothed[1])
+
+
 class TestCropResizePadded(unittest.TestCase):
     def test_out_of_frame_region_filled(self):
         import torch

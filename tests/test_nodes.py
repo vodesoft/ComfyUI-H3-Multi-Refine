@@ -107,7 +107,7 @@ class TestPartMatrixPack(unittest.TestCase):
         kp = make_keypoints(N)
         pack = h3.H3PartMatrixPack()
         _, xform, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 32, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         self.assertTrue(any(xform["part_meta"]))
         for meta in xform["part_meta"]:
             for name, (crop_box, part_box) in meta.items():
@@ -120,9 +120,9 @@ class TestPartMatrixPack(unittest.TestCase):
         kp = make_keypoints(N)
         pack = h3.H3PartMatrixPack()
         _, x0, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 0, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 0, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         _, x1, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 64, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 64, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         for m0, m1 in zip(x0["part_meta"], x1["part_meta"]):
             for name in m0:
                 b0, b1 = m0[name][0], m1[name][0]
@@ -135,7 +135,7 @@ class TestPartMatrixPack(unittest.TestCase):
         kp = make_keypoints(N)
         pack = h3.H3PartMatrixPack()
         matrix, xform, rep, mw, mh, fc = pack.execute(
-            imgs, kp, 512, 256, 2.0, 32, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         self.assertEqual((mw, mh), (1024, 512))
         self.assertEqual(matrix.shape, (N, 512, 1024, 3))
         self.assertEqual(fc, N)
@@ -150,7 +150,7 @@ class TestPartMatrixPack(unittest.TestCase):
         kp = make_keypoints(N, hand_r=(400, 60))
         pack = h3.H3PartMatrixPack()
         matrix, _, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 32, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         handR_cell = matrix[0, 0:256, 768:1024, :]
         self.assertAlmostEqual(float(handR_cell.mean()), 0.5, places=2)
 
@@ -159,7 +159,7 @@ class TestPartMatrixPack(unittest.TestCase):
         kp = [{"people": [], "canvas_width": W, "canvas_height": H} for _ in range(N)]
         pack = h3.H3PartMatrixPack()
         matrix, _, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 32, 0.3, 0.5, 15, True, 0.5, "black")
+            imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "black")
         # no parts detected -> whole matrix is the black fill
         self.assertAlmostEqual(float(matrix.mean()), 0.0, places=3)
 
@@ -170,7 +170,7 @@ class TestPartMatrixUnstick(unittest.TestCase):
         kp = make_keypoints(N)
         pack = h3.H3PartMatrixPack()
         matrix, xform, _, _, _, _ = pack.execute(
-            imgs, kp, 512, 256, 2.0, 32, 0.3, 0.5, 15, True, 0.5, "gray")
+            imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "gray")
         refined = 1.0 - matrix  # stand-in refine
         unstick = h3.H3PartMatrixUnstick()
         (out,) = unstick.execute(imgs, refined, xform, 8, 12, False, 1.0)

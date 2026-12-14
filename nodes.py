@@ -613,22 +613,64 @@ def _matrix_cells(face_cell, limb_cell):
     }
 
 
-def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp,
-                         offscreen_guard, min_visible):
-    """{name: box} for face, hand L, hand R, foot L, foot R (off-screen guarded)."""
+def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp):
+    """Raw {name: box} for face, hand L, hand R, foot L, foot R (no off-screen
+    guard — the caller applies it AFTER temporal smoothing, so interpolation
+    across briefly-lost frames still works)."""
     result = {}
     if person is None:
         return result
     for inst in _part_instances(person, "face", confidence, W, H, 0.5, face_confidence, min_face_kp):
-        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
-            result["face"] = inst["box"]
+        result["face"] = inst["box"]
     for inst in _part_instances(person, "hands", confidence, W, H):
-        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
-            result[inst["name"]] = inst["box"]
+        result[inst["name"]] = inst["box"]
     for inst in _part_instances(person, "feet", confidence, W, H):
-        if not offscreen_guard or _box_visible(inst["box"], W, H, min_visible):
-            result[inst["name"]] = inst["box"]
+        result[inst["name"]] = inst["box"]
     return result
+
+
+def _smooth_tracks(tracks, window):
+    """Temporally smooth per-frame {name: box} dicts to kill detection micro-jitter.
+
+    Per part name: build the box trajectory over all frames (linear interpolation
+    across gaps where the part was not detected, hold at the edges), then apply a
+    CENTERED moving average of `window` frames (non-causal, so no lag — we process
+    the whole clip offline). Frames where the part was not detected stay absent.
+    window <= 1 returns the input unchanged.
+    """
+    N = len(tracks)
+    if window <= 1 or N == 0:
+        return tracks
+    names = sorted({name for t in tracks for name in t})
+    out = [dict(t) for t in tracks]
+    half = window // 2
+    for name in names:
+        known = [(i, t[name]) for i, t in enumerate(tracks) if name in t]
+        if not known:
+            continue
+        traj = [None] * N
+        for i, b in known:
+            traj[i] = b
+        first_i, first_b = known[0]
+        last_i, last_b = known[-1]
+        for i in range(first_i):
+            traj[i] = first_b
+        for i in range(last_i + 1, N):
+            traj[i] = last_b
+        for k in range(len(known) - 1):
+            i0, b0 = known[k]
+            i1, b1 = known[k + 1]
+            for i in range(i0 + 1, i1):
+                t = (i - i0) / float(i1 - i0)
+                traj[i] = tuple(b0[j] + (b1[j] - b0[j]) * t for j in range(4))
+        for i in range(N):
+            lo, hi = max(0, i - half), min(N, i + half + 1)
+            vals = [traj[j] for j in range(lo, hi)]
+            if name in tracks[i]:
+                # Only frames where the part was actually detected get a box;
+                # the value is smoothed using the interpolated trajectory.
+                out[i][name] = tuple(sum(v[j] for v in vals) / len(vals) for j in range(4))
+    return out
 
 
 class H3PartMatrixPack:
@@ -647,6 +689,9 @@ class H3PartMatrixPack:
                 "fade_margin": ("INT", {"default": 32, "min": 0, "max": 256, "step": 2,
                     "tooltip": "Extra space (source px) around the crop so the unstick feather/fade zone "
                                "lies outside the part instead of eating into it."}),
+                "smooth_window": ("INT", {"default": 5, "min": 1, "max": 61, "step": 2,
+                    "tooltip": "Centered moving-average window (frames) over each part's box trajectory. "
+                               "1 = off. Smooths detection micro-jitter so crops stay stable across frames."}),
                 "confidence": ("FLOAT", {"default": 0.3, "min": 0.05, "max": 0.95, "step": 0.05}),
                 "face_confidence": ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.05}),
                 "min_face_kp": ("INT", {"default": 15, "min": 0, "max": 68, "step": 1}),
@@ -662,8 +707,8 @@ class H3PartMatrixPack:
     FUNCTION = "execute"
     CATEGORY = "MiniMax H3/Multi Refine"
 
-    def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, fade_margin, confidence,
-                face_confidence, min_face_kp, offscreen_guard, min_visible, fill):
+    def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, fade_margin, smooth_window,
+                confidence, face_confidence, min_face_kp, offscreen_guard, min_visible, fill):
         data = _parse_keypoints(keypoints)
         N, H, W, C = images.shape
         cells = _matrix_cells(face_cell, limb_cell)
@@ -671,13 +716,21 @@ class H3PartMatrixPack:
         mh = _round32(max(face_cell, 2 * limb_cell))
         fill_val = {"gray": 0.5, "black": 0.0, "white": 1.0}[fill]
 
+        # Pass 1: raw per-frame boxes. Pass 2: temporal smoothing (kills jitter).
+        # Pass 3: off-screen guard + crop.
+        raw_tracks = []
+        for i in range(N):
+            frame = data[i] if i < len(data) else {}
+            raw_tracks.append(_all_named_instances(_pick_person(frame), confidence, W, H,
+                                                  face_confidence, min_face_kp))
+        tracks = _smooth_tracks(raw_tracks, smooth_window)
+
         matrix_frames, part_meta_per_frame = [], []
         counts = {}
         for i in range(N):
-            frame = data[i] if i < len(data) else {}
-            person = _pick_person(frame)
-            insts = _all_named_instances(person, confidence, W, H, face_confidence,
-                                         min_face_kp, offscreen_guard, min_visible)
+            insts = tracks[i]
+            if offscreen_guard:
+                insts = {k: b for k, b in insts.items() if _box_visible(b, W, H, min_visible)}
             mat = torch.full((mh, mw, C), fill_val, device=images.device, dtype=images.dtype)
             meta = {}
             for name, (cx1, cy1, cx2, cy2) in cells.items():
@@ -705,7 +758,7 @@ class H3PartMatrixPack:
             "frames": N,
         }
         report = [f"H3PartMatrixPack: frames={N} src={W}x{H} matrix={mw}x{mh} "
-                  f"face_cell={face_cell} limb_cell={limb_cell}"]
+                  f"face_cell={face_cell} limb_cell={limb_cell} smooth={smooth_window}"]
         counts_str = ", ".join(f"{k}={v}" for k, v in sorted(counts.items())) or "none"
         report.append(f"packed [{counts_str}]")
         return matrix, transform, "\n".join(report), mw, mh, N
