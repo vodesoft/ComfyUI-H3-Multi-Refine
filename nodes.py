@@ -115,8 +115,8 @@ def _box_visible(box, W, H, min_visible):
 
 
 def _part_instances(person, part, confidence, W, H, face_margin=0.5,
-                    face_confidence=0.5, min_face_kp=15, foot_confidence=0.1,
-                    foot_margin=40):
+                    face_confidence=0.5, min_face_kp=15, foot_confidence=0.3,
+                    foot_margin=0):
     """Return a list of part instances for one person: [{"name", "box"}, ...].
 
     hands/feet yield one instance per side so spread poses get tight rectangles.
@@ -688,7 +688,7 @@ def _matrix_cells(face_cell, limb_cell):
 
 
 def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp,
-                         foot_confidence=0.1, foot_margin=40):
+                         foot_confidence=0.3, foot_margin=0):
     """Raw {name: box} for face, hand L, hand R, foot L, foot R (no off-screen
     guard — the caller applies it AFTER temporal smoothing, so interpolation
     across briefly-lost frames still works)."""
@@ -770,12 +770,12 @@ class H3PartMatrixPack:
                                "1 = off. Smooths detection micro-jitter so crops stay stable across frames."}),
                 "confidence": ("FLOAT", {"default": 0.3, "min": 0.05, "max": 0.95, "step": 0.05}),
                 "face_confidence": ("FLOAT", {"default": 0.5, "min": 0.05, "max": 0.95, "step": 0.05}),
-                "foot_confidence": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.95, "step": 0.05,
-                    "tooltip": "Confidence threshold for foot toe/heel keypoints. Lower than `confidence` "
-                               "so weak toe points still extend the box to cover the whole foot."}),
-                "foot_margin": ("INT", {"default": 40, "min": 0, "max": 256, "step": 2,
-                    "tooltip": "Enlarge the foot box by this many source px on every side, so it covers the "
-                               "whole foot even when toe/heel keypoints are weak or absent."}),
+                "foot_confidence": ("FLOAT", {"default": 0.3, "min": 0.0, "max": 0.95, "step": 0.05,
+                    "tooltip": "Confidence threshold for foot keypoints. Keep at `confidence` or higher: "
+                               "lower values make DWPose detect false feet on trousers/clothing."}),
+                "foot_margin": ("INT", {"default": 0, "min": 0, "max": 256, "step": 2,
+                    "tooltip": "Enlarge the foot box by this many source px on every side. 0 = off; raise it "
+                               "to push the box toward weak/absent toe keypoints (enlarges uniformly)."}),
                 "min_face_kp": ("INT", {"default": 15, "min": 0, "max": 68, "step": 1}),
                 "offscreen_guard": ("BOOLEAN", {"default": True}),
                 "min_visible": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05}),

@@ -188,7 +188,9 @@ class TestPartInstances(unittest.TestCase):
         set_kp(23, 90.0, 175.0, 0.15)    # RHeel
         p["pose_keypoints_2d"] = pose
 
-        insts = h3._part_instances(p, "feet", 0.3, W, H)
+        # foot_confidence lowered explicitly: weak toes are included only when the
+        # threshold is relaxed (default 0.3 would drop them to avoid false positives).
+        insts = h3._part_instances(p, "feet", 0.3, W, H, foot_confidence=0.1)
         by_name = {i["name"]: i["box"] for i in insts}
         self.assertIn("foot R", by_name)
         box = by_name["foot R"]
