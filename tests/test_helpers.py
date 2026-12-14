@@ -171,6 +171,30 @@ class TestPartInstances(unittest.TestCase):
         insts = h3._part_instances(p, "face", 0.3, W, H, 0.5, 0.5, 15)
         self.assertEqual(len(insts), 0)
 
+    def test_feet_include_low_confidence_toes(self):
+        """Foot box must span ankle->toes->heel even when the toe keypoints are
+        low-confidence (between foot_confidence and the global confidence).
+        Regression: toes filtered at the global confidence shrank the box to the
+        ankle, leaving the toes outside the refined/pasted region."""
+        p = make_person()
+        pose = [0.0] * 72  # 24 triplets, zero confidence by default
+
+        def set_kp(idx, x, y, c):
+            pose[idx * 3], pose[idx * 3 + 1], pose[idx * 3 + 2] = x, y, c
+
+        set_kp(10, 100.0, 150.0, 0.9)    # RAnkle
+        set_kp(21, 120.0, 180.0, 0.15)   # RBigToe
+        set_kp(22, 130.0, 185.0, 0.15)   # RSmallToe
+        set_kp(23, 90.0, 175.0, 0.15)    # RHeel
+        p["pose_keypoints_2d"] = pose
+
+        insts = h3._part_instances(p, "feet", 0.3, W, H)
+        by_name = {i["name"]: i["box"] for i in insts}
+        self.assertIn("foot R", by_name)
+        box = by_name["foot R"]
+        self.assertGreaterEqual(box[2], 125.0, "foot box misses the toes (x)")
+        self.assertGreaterEqual(box[3], 180.0, "foot box misses the toes (y)")
+
     def test_no_person_returns_empty(self):
         self.assertEqual(h3._part_instances(None, "hands", 0.3, W, H), [])
 
