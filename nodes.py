@@ -400,26 +400,6 @@ class H3MultiRefineCrop:
 # Stitch node
 # ---------------------------------------------------------------------------
 
-def _gaussian_blur_mask(mask_np, radius):
-    """Separable Gaussian blur on a 2D float mask using numpy (no scipy dependency)."""
-    if radius <= 0:
-        return mask_np
-    sigma = radius / 2.0
-    ks = int(max(1, math.ceil(sigma * 3)) * 2 + 1)
-    x = np.arange(ks) - (ks - 1) / 2.0
-    kernel = np.exp(-(x ** 2) / (2 * sigma ** 2))
-    kernel /= kernel.sum()
-    padded = np.pad(mask_np, ((0, 0), (ks // 2, ks // 2)), mode="edge")
-    tmp = np.zeros_like(mask_np)
-    for k in range(ks):
-        tmp += kernel[k] * padded[:, k:k + mask_np.shape[1]]
-    padded = np.pad(tmp, ((ks // 2, ks // 2), (0, 0)), mode="edge")
-    out = np.zeros_like(mask_np)
-    for k in range(ks):
-        out += kernel[k] * padded[k:k + mask_np.shape[0], :]
-    return out
-
-
 def _colour_match(src, dst):
     """Transfer dst's mean/std onto src (per channel), clamped."""
     s_mean = src.mean(axis=(0, 1), keepdims=True)
@@ -440,12 +420,14 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
     sx = cw / cbw
     sy = ch / cbh
 
-    d = mask_dilation
-    # Paste region in SOURCE pixels, clamped to the frame.
-    dx1 = int(max(0, math.floor(part_box[0] - d)))
-    dy1 = int(max(0, math.floor(part_box[1] - d)))
-    dx2 = int(min(W, math.ceil(part_box[2] + d)))
-    dy2 = int(min(H, math.ceil(part_box[3] + d)))
+    # Square paste-back: the paste region is the (square) crop box clamped to the
+    # frame, so the whole cell zone - which contains the entire part - is used
+    # instead of a rectangle derived from the part box. Detection is unchanged;
+    # part_box/mask_dilation are not used here.
+    dx1 = int(max(0, math.floor(cbx1)))
+    dy1 = int(max(0, math.floor(cby1)))
+    dx2 = int(min(W, math.ceil(cbx2)))
+    dy2 = int(min(H, math.ceil(cby2)))
     if dx2 <= dx1 or dy2 <= dy1:
         return
     # Extraction in CELL pixels, derived from the frame-clamped paste region so
@@ -486,17 +468,15 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
         base_region_np = out[i, dy1:dy2, dx1:dx2, :].cpu().numpy()
         patch_np = _colour_match(patch_np, base_region_np)
 
-    # Paste mask: 1 over the part box, 0 in the dilation margin, then blurred
-    # by `feather` so the refined patch fades into the original image across
-    # the margin instead of being hard-cut at the region boundary.
-    px1 = max(0, int(math.floor(part_box[0])) - dx1)
-    py1 = max(0, int(math.floor(part_box[1])) - dy1)
-    px2 = min(dst_w, int(math.ceil(part_box[2])) - dx1)
-    py2 = min(dst_h, int(math.ceil(part_box[3])) - dy1)
-    mask = np.zeros((dst_h, dst_w), dtype=np.float32)
-    if px2 > px1 and py2 > py1:
-        mask[py1:py2, px1:px2] = 1.0
-    mask = _gaussian_blur_mask(mask, feather)
+    # Paste mask: 1 over the whole square, ramping to 0 across its border by
+    # `feather` so the square blends into the surrounding original image.
+    mask = np.ones((dst_h, dst_w), dtype=np.float32)
+    if feather > 0 and dst_h > 1 and dst_w > 1:
+        yy = np.arange(dst_h, dtype=np.float32)[:, None]
+        xx = np.arange(dst_w, dtype=np.float32)[None, :]
+        d_edge = np.minimum(np.minimum(yy, (dst_h - 1) - yy),
+                            np.minimum(xx, (dst_w - 1) - xx))
+        mask *= np.clip(d_edge / feather, 0.0, 1.0)
     mask = np.clip(mask, 0.0, 1.0) * blend
     mask = mask[:, :, None]
 
