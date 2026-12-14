@@ -115,7 +115,8 @@ def _box_visible(box, W, H, min_visible):
 
 
 def _part_instances(person, part, confidence, W, H, face_margin=0.5,
-                    face_confidence=0.5, min_face_kp=15, foot_confidence=0.1):
+                    face_confidence=0.5, min_face_kp=15, foot_confidence=0.1,
+                    foot_margin=40):
     """Return a list of part instances for one person: [{"name", "box"}, ...].
 
     hands/feet yield one instance per side so spread poses get tight rectangles.
@@ -189,6 +190,13 @@ def _part_instances(person, part, confidence, W, H, face_margin=0.5,
                 continue
             box = _bbox_from_triplets(triplets, foot_confidence, W, H, normalize)
             if box:
+                # Enlarge so the box covers the whole foot even when toe/heel
+                # keypoints are weak or absent (they would otherwise collapse the
+                # box to the ankle, leaving the toes outside the refined region).
+                if foot_margin > 0:
+                    x1, y1, x2, y2 = box
+                    box = (max(0.0, x1 - foot_margin), max(0.0, y1 - foot_margin),
+                           min(float(W), x2 + foot_margin), min(float(H), y2 + foot_margin))
                 instances.append({"name": name, "box": box})
 
     return instances
@@ -680,7 +688,7 @@ def _matrix_cells(face_cell, limb_cell):
 
 
 def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp,
-                         foot_confidence=0.1):
+                         foot_confidence=0.1, foot_margin=40):
     """Raw {name: box} for face, hand L, hand R, foot L, foot R (no off-screen
     guard — the caller applies it AFTER temporal smoothing, so interpolation
     across briefly-lost frames still works)."""
@@ -691,7 +699,8 @@ def _all_named_instances(person, confidence, W, H, face_confidence, min_face_kp,
         result["face"] = inst["box"]
     for inst in _part_instances(person, "hands", confidence, W, H):
         result[inst["name"]] = inst["box"]
-    for inst in _part_instances(person, "feet", confidence, W, H, foot_confidence=foot_confidence):
+    for inst in _part_instances(person, "feet", confidence, W, H,
+                                foot_confidence=foot_confidence, foot_margin=foot_margin):
         result[inst["name"]] = inst["box"]
     return result
 
@@ -764,6 +773,9 @@ class H3PartMatrixPack:
                 "foot_confidence": ("FLOAT", {"default": 0.1, "min": 0.0, "max": 0.95, "step": 0.05,
                     "tooltip": "Confidence threshold for foot toe/heel keypoints. Lower than `confidence` "
                                "so weak toe points still extend the box to cover the whole foot."}),
+                "foot_margin": ("INT", {"default": 40, "min": 0, "max": 256, "step": 2,
+                    "tooltip": "Enlarge the foot box by this many source px on every side, so it covers the "
+                               "whole foot even when toe/heel keypoints are weak or absent."}),
                 "min_face_kp": ("INT", {"default": 15, "min": 0, "max": 68, "step": 1}),
                 "offscreen_guard": ("BOOLEAN", {"default": True}),
                 "min_visible": ("FLOAT", {"default": 0.5, "min": 0.0, "max": 1.0, "step": 0.05}),
@@ -778,7 +790,8 @@ class H3PartMatrixPack:
     CATEGORY = "MiniMax H3/Multi Refine"
 
     def execute(self, images, keypoints, face_cell, limb_cell, crop_factor, fade_margin, smooth_window,
-                confidence, face_confidence, foot_confidence, min_face_kp, offscreen_guard, min_visible, fill):
+                confidence, face_confidence, foot_confidence, foot_margin, min_face_kp,
+                offscreen_guard, min_visible, fill):
         data = _parse_keypoints(keypoints)
         N, H, W, C = images.shape
         cells = _matrix_cells(face_cell, limb_cell)
@@ -792,7 +805,8 @@ class H3PartMatrixPack:
         for i in range(N):
             frame = data[i] if i < len(data) else {}
             raw_tracks.append(_all_named_instances(_pick_person(frame), confidence, W, H,
-                                                  face_confidence, min_face_kp, foot_confidence))
+                                                  face_confidence, min_face_kp, foot_confidence,
+                                                  foot_margin))
         tracks = _smooth_tracks(raw_tracks, smooth_window)
 
         matrix_frames, part_meta_per_frame = [], []
