@@ -261,6 +261,54 @@ class TestRoundTrip(unittest.TestCase):
         self.assertLess(abs(bottom_mid - bg), 0.05,
                         f"interior bottom-edge pixel {bottom_mid:.3f} should fade to original ({bg})")
 
+    def test_no_fade_at_left_screen_border_when_square_is_clamped(self):
+        """Square clipped at the LEFT screen edge stays full strength there; its
+        interior right edge still fades. Mirrors the top/bottom cases."""
+        W = H = 128
+        bg, refined_val = 0.2, 0.9
+        out = torch.full((1, H, W, 3), bg)
+        # Crop square extends left of the frame -> left side clamps to 0.
+        crop_box = (-20.0, 8.0, 100.0, 120.0)
+        cw, ch = 120, 112  # sx = sy = 1, so no resampling
+        refined = torch.full((ch, cw, 3), refined_val)
+        part_box = (40.0, 40.0, 80.0, 90.0)  # unused by square paste
+        h3._paste_region(out, 0, part_box, crop_box, refined, cw, ch, W, H,
+                         32, 12, False, 1.0)
+
+        # Left screen border (clamped side), vertically centred: full strength.
+        left_mid = float(out[0, 64, 0].mean())
+        self.assertGreater(left_mid, 0.8,
+                           f"left screen-border pixel {left_mid:.3f} should be full-strength "
+                           f"refined ({refined_val}), not faded")
+        # Interior right edge: still fades to the original background.
+        right_mid = float(out[0, 64, 99].mean())
+        self.assertLess(abs(right_mid - bg), 0.05,
+                        f"interior right-edge pixel {right_mid:.3f} should fade to original ({bg})")
+
+    def test_no_fade_at_right_screen_border_when_square_is_clamped(self):
+        """Square clipped at the RIGHT screen edge stays full strength there; its
+        interior left edge still fades. Mirrors the top/bottom cases."""
+        W = H = 128
+        bg, refined_val = 0.2, 0.9
+        out = torch.full((1, H, W, 3), bg)
+        # Crop square extends right of the frame -> right side clamps to W.
+        crop_box = (28.0, 8.0, 148.0, 120.0)
+        cw, ch = 120, 112  # sx = sy = 1, so no resampling
+        refined = torch.full((ch, cw, 3), refined_val)
+        part_box = (50.0, 40.0, 90.0, 90.0)  # unused by square paste
+        h3._paste_region(out, 0, part_box, crop_box, refined, cw, ch, W, H,
+                         32, 12, False, 1.0)
+
+        # Right screen border (clamped side), vertically centred: full strength.
+        right_mid = float(out[0, 64, 127].mean())
+        self.assertGreater(right_mid, 0.8,
+                           f"right screen-border pixel {right_mid:.3f} should be full-strength "
+                           f"refined ({refined_val}), not faded")
+        # Interior left edge: still fades to the original background.
+        left_mid = float(out[0, 64, 28].mean())
+        self.assertLess(abs(left_mid - bg), 0.05,
+                        f"interior left-edge pixel {left_mid:.3f} should fade to original ({bg})")
+
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
         video = make_pattern_grid_video()
