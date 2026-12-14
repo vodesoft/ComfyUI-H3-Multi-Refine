@@ -151,7 +151,8 @@ class TestPartMatrixPack(unittest.TestCase):
         pack = h3.H3PartMatrixPack()
         matrix, _, _, _, _, _ = pack.execute(
             imgs, kp, 512, 256, 2.0, 32, 5, 0.3, 0.5, 15, True, 0.5, "gray")
-        handR_cell = matrix[0, 0:256, 768:1024, :]
+        # hand R occupies the first limb cell (left of the 2x2 block)
+        handR_cell = matrix[0, 0:256, 512:768, :]
         self.assertAlmostEqual(float(handR_cell.mean()), 0.5, places=2)
 
     def test_fill_color(self):

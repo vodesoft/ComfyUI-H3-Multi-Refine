@@ -110,10 +110,11 @@ class TestMatrixCells(unittest.TestCase):
     def test_face_left_layout(self):
         cells = h3._matrix_cells(512, 256)
         self.assertEqual(cells["face"], (0, 0, 512, 512))
-        self.assertEqual(cells["hand L"], (512, 0, 768, 256))
-        self.assertEqual(cells["hand R"], (768, 0, 1024, 256))
-        self.assertEqual(cells["foot L"], (512, 256, 768, 512))
-        self.assertEqual(cells["foot R"], (768, 256, 1024, 512))
+        # right-side parts first (visually left)
+        self.assertEqual(cells["hand R"], (512, 0, 768, 256))
+        self.assertEqual(cells["hand L"], (768, 0, 1024, 256))
+        self.assertEqual(cells["foot R"], (512, 256, 768, 512))
+        self.assertEqual(cells["foot L"], (768, 256, 1024, 512))
 
     def test_round32(self):
         self.assertEqual(h3._round32(1024), 1024)

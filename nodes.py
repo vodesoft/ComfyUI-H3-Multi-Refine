@@ -602,14 +602,16 @@ def _round32(x):
 
 
 def _matrix_cells(face_cell, limb_cell):
-    """face_left layout: face cell on the left, hands+feet in a 2x2 block right."""
+    """face_left layout: face cell on the left, hands+feet in a 2x2 block right.
+    Right-side parts come first (visually left) so cell order matches the
+    on-screen left-to-right arrangement of the person."""
     fc, lc = face_cell, limb_cell
     return {
         "face":   (0,       0,       fc,          fc),
-        "hand L": (fc,      0,       fc + lc,     lc),
-        "hand R": (fc + lc, 0,       fc + 2 * lc, lc),
-        "foot L": (fc,      lc,      fc + lc,     2 * lc),
-        "foot R": (fc + lc, lc,      fc + 2 * lc, 2 * lc),
+        "hand R": (fc,      0,       fc + lc,     lc),
+        "hand L": (fc + lc, 0,       fc + 2 * lc, lc),
+        "foot R": (fc,      lc,      fc + lc,     2 * lc),
+        "foot L": (fc + lc, lc,      fc + 2 * lc, 2 * lc),
     }
 
 
