@@ -209,6 +209,33 @@ class TestRoundTrip(unittest.TestCase):
         self.assertGreater(centre_val, 0.6,
                            f"square centre {centre_val:.3f} should be refined (0.8)")
 
+    def test_no_fade_at_screen_border_when_square_is_clamped(self):
+        """A paste-region side clamped to the screen border has no original image
+        outside it to blend into, so it must NOT fade there - the refined patch stays
+        full strength to the edge. Interior sides still fade. Regression: the feather
+        ramp was applied to all four sides, painting a fade band along the screen
+        border wherever the square was clipped (e.g. feet near the frame bottom)."""
+        W = H = 128
+        bg, refined_val = 0.2, 0.9
+        out = torch.full((1, H, W, 3), bg)
+        # Crop square extends below the frame -> bottom side clamps to H.
+        crop_box = (8.0, 8.0, 120.0, 160.0)
+        cw, ch = 112, 152  # sx = sy = 1, so no resampling
+        refined = torch.full((ch, cw, 3), refined_val)
+        part_box = (40.0, 90.0, 88.0, 120.0)  # unused by square paste
+        h3._paste_region(out, 0, part_box, crop_box, refined, cw, ch, W, H,
+                         32, 12, False, 1.0)
+
+        # Bottom screen border (clamped side), horizontally centred: full strength.
+        bottom_mid = float(out[0, H - 1, W // 2].mean())
+        self.assertGreater(bottom_mid, 0.8,
+                           f"screen-border pixel {bottom_mid:.3f} should be full-strength "
+                           f"refined ({refined_val}), not faded")
+        # Interior top edge: still fades to the original background.
+        top_mid = float(out[0, 8, W // 2].mean())
+        self.assertLess(abs(top_mid - bg), 0.05,
+                        f"interior top-edge pixel {top_mid:.3f} should fade to original ({bg})")
+
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
         video = make_pattern_grid_video()

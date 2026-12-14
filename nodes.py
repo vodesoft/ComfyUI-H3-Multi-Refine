@@ -469,13 +469,20 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
         patch_np = _colour_match(patch_np, base_region_np)
 
     # Paste mask: 1 over the whole square, ramping to 0 across its border by
-    # `feather` so the square blends into the surrounding original image.
+    # `feather` so the square blends into the surrounding original image. A side
+    # clamped to the screen border has no original image outside it to blend into,
+    # so it is excluded from the fade and stays full strength to the edge.
     mask = np.ones((dst_h, dst_w), dtype=np.float32)
     if feather > 0 and dst_h > 1 and dst_w > 1:
         yy = np.arange(dst_h, dtype=np.float32)[:, None]
         xx = np.arange(dst_w, dtype=np.float32)[None, :]
-        d_edge = np.minimum(np.minimum(yy, (dst_h - 1) - yy),
-                            np.minimum(xx, (dst_w - 1) - xx))
+        far = float(max(dst_w, dst_h)) + 1.0
+        d_left = xx if dx1 > 0 else far
+        d_right = (dst_w - 1) - xx if dx2 < W else far
+        d_top = yy if dy1 > 0 else far
+        d_bottom = (dst_h - 1) - yy if dy2 < H else far
+        d_edge = np.minimum(np.minimum(d_left, d_right),
+                            np.minimum(d_top, d_bottom))
         mask *= np.clip(d_edge / feather, 0.0, 1.0)
     mask = np.clip(mask, 0.0, 1.0) * blend
     mask = mask[:, :, None]
