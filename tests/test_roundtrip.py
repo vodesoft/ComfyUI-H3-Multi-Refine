@@ -167,6 +167,45 @@ class TestRoundTrip(unittest.TestCase):
             self.assertLess(dev, 0.01,
                             f"fill '{fill}' contaminated in-frame pixels near frame edges (dev {dev:.4f})")
 
+    def test_feather_fades_patch_into_original_at_region_edge(self):
+        """The paste mask must fade from the refined patch (over the part box)
+        to the original image (at the region edge), using the dilation margin
+        as fade room. Regression: the mask was uniformly 1, so feather did
+        nothing and the patch was hard-cut at the region boundary."""
+        W2 = H2 = 256
+        bg = 0.2
+        video = make_uniform_video(n=1, h=H2, w=W2, color=(bg, bg, bg))
+        kp = make_keypoints(1, W=W2, H=H2)
+        pack = h3.H3PartMatrixPack()
+        matrix, xform, rep, mw, mh, fc = pack.execute(
+            video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 15, True, 0.5, "gray")
+        # Craft a "refined" matrix: paint the face cell with a distinct colour.
+        refined = matrix.clone()
+        cell = xform["cells"]["face"]
+        refined[:, cell[1]:cell[3], cell[0]:cell[2], :] = 0.8
+
+        unstick = h3.H3PartMatrixUnstick()
+        (out,) = unstick.execute(video, refined, xform, 8, 24, False, 1.0)
+
+        crop_box, part_box = xform["part_meta"][0]["face"]
+        d = 24
+        dx1 = int(max(0, math.floor(part_box[0] - d)))
+        dy1 = int(max(0, math.floor(part_box[1] - d)))
+        dx2 = int(min(W2, math.ceil(part_box[2] + d)))
+        dy2 = int(min(H2, math.ceil(part_box[3] + d)))
+        # Pixel in the dilation margin: inside the region, outside the part box.
+        mx = dx1 + 2
+        my = (dy1 + dy2) // 2
+        edge_val = float(out[0, my, mx].mean())
+        self.assertLess(abs(edge_val - bg), 0.15,
+                        f"region-edge pixel {edge_val:.3f} should fade to original ({bg})")
+        # Part centre must be fully refined.
+        cx = int((part_box[0] + part_box[2]) / 2)
+        cy = int((part_box[1] + part_box[3]) / 2)
+        centre_val = float(out[0, cy, cx].mean())
+        self.assertGreater(centre_val, 0.6,
+                           f"part centre {centre_val:.3f} should be refined (0.8)")
+
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
         video = make_pattern_grid_video()

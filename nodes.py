@@ -475,9 +475,19 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
         base_region_np = out[i, dy1:dy2, dx1:dx2, :].cpu().numpy()
         patch_np = _colour_match(patch_np, base_region_np)
 
-    mask = np.ones((dst_h, dst_w, 1), dtype=np.float32)
-    mask = _gaussian_blur_mask(mask[:, :, 0], feather)[:, :, None]
+    # Paste mask: 1 over the part box, 0 in the dilation margin, then blurred
+    # by `feather` so the refined patch fades into the original image across
+    # the margin instead of being hard-cut at the region boundary.
+    px1 = max(0, int(math.floor(part_box[0])) - dx1)
+    py1 = max(0, int(math.floor(part_box[1])) - dy1)
+    px2 = min(dst_w, int(math.ceil(part_box[2])) - dx1)
+    py2 = min(dst_h, int(math.ceil(part_box[3])) - dy1)
+    mask = np.zeros((dst_h, dst_w), dtype=np.float32)
+    if px2 > px1 and py2 > py1:
+        mask[py1:py2, px1:px2] = 1.0
+    mask = _gaussian_blur_mask(mask, feather)
     mask = np.clip(mask, 0.0, 1.0) * blend
+    mask = mask[:, :, None]
 
     base_region = out[i, dy1:dy2, dx1:dx2, :]
     patch_t = torch.from_numpy(patch_np).to(base_region.dtype).to(base_region.device)
