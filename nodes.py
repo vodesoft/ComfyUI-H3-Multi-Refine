@@ -396,13 +396,27 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
     if dx2 <= dx1 or dy2 <= dy1:
         return
     # Extraction in CELL pixels, derived from the frame-clamped paste region so
-    # the two always correspond. Clamping the extraction to the cell bounds alone
-    # would let it reach into the crop's out-of-frame fill (grey) when the part is
-    # near an edge, pasting a grey block over the part.
-    rx1 = int(max(0, math.floor((dx1 - cbx1) * sx)))
-    ry1 = int(max(0, math.floor((dy1 - cby1) * sy)))
-    rx2 = int(min(cw, math.ceil((dx2 - cbx1) * sx)))
-    ry2 = int(min(ch, math.ceil((dy2 - cby1) * sy)))
+    # the two always correspond. Cell pixels that straddle the frame boundary are
+    # partially out-of-frame fill (grey), so plain floor/ceil rounding can bleed
+    # grey into the patch when the crop box extends outside the frame. Clamp the
+    # extraction to the fully-in-frame cell range instead: round inward there.
+    fx1 = (dx1 - cbx1) * sx
+    fy1 = (dy1 - cby1) * sy
+    fx2 = (dx2 - cbx1) * sx
+    fy2 = (dy2 - cby1) * sy
+    # Cell coordinates of the frame edges, clamped to the cell.
+    cx0 = min(max(0.0, -cbx1 * sx), float(cw))
+    cy0 = min(max(0.0, -cby1 * sy), float(ch))
+    cx1 = min(max(0.0, (float(W) - cbx1) * sx), float(cw))
+    cy1 = min(max(0.0, (float(H) - cby1) * sy), float(ch))
+    fx1 = max(fx1, cx0)
+    fy1 = max(fy1, cy0)
+    fx2 = min(fx2, cx1)
+    fy2 = min(fy2, cy1)
+    rx1 = int(math.ceil(fx1))
+    ry1 = int(math.ceil(fy1))
+    rx2 = int(math.floor(fx2))
+    ry2 = int(math.floor(fy2))
     if rx2 <= rx1 or ry2 <= ry1:
         return
     part_refined = refined[ry1:ry2, rx1:rx2, :]

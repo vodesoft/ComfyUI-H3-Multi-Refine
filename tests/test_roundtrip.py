@@ -46,6 +46,14 @@ def make_pattern_grid_video(n=N, h=H, w=W, cell=32):
     return video
 
 
+def make_uniform_video(n=2, h=H, w=W, color=(0.2, 0.4, 0.8)):
+    """Uniform-colour video: no content blending anywhere, so any pixel that
+    drifts toward the grey fill is a fill-bleed artifact."""
+    video = torch.full((n, h, w, 3), 0.0)
+    video[:, :, :, :] = torch.tensor(color)
+    return video
+
+
 def make_moving_keypoints(n=N, w=W, h=H, amplitude=30):
     """Keypoints whose hands/feet/face oscillate across frames (exercises smoothing)."""
     frames = []
@@ -105,6 +113,37 @@ class TestRoundTrip(unittest.TestCase):
         # top-left corner is far from face/hands/feet
         corner = (out[:, 0:12, 0:12, :] - video[:, 0:12, 0:12, :]).abs()
         self.assertAlmostEqual(float(corner.max()), 0.0, places=4)
+
+    def test_no_fill_bleed_wide_face_at_top_edge(self):
+        """A wide face box crossing the top frame edge must not bleed the fill
+        colour into the pasted patch, for every fill option. Regression:
+        extraction bounds rounded with floor/ceil could include cell pixels
+        straddling the frame boundary, which are partially out-of-frame fill.
+
+        With a uniform background the identity round-trip reproduces it exactly
+        (paste mask is 1 everywhere, extraction is uniform), so ANY deviation
+        from the source is fill bleed."""
+        W2 = H2 = 768
+        bg = (0.2, 0.4, 0.8)
+        p = make_person(W=W2, H=H2, face_c=(329.4, 18.6), hand_l=(150.2, 300.7),
+                        hand_r=(500.6, 300.3), foot_l=(250.5, 700.4), foot_r=(450.7, 700.6))
+        p["face_box"] = [118.4, -6.2, 540.6, 42.6]  # wide box crossing the top edge
+        fkp = []
+        for i in range(40):
+            fkp += [329.4 + (i % 8) * 40 - 160, 18.6 + (i // 8) * 6 - 20, 0.9]
+        p["face_keypoints_2d"] = fkp
+        kp = [{"people": [p], "canvas_width": W2, "canvas_height": H2} for _ in range(2)]
+
+        for fill in ("gray", "black", "white"):
+            video = make_uniform_video(n=2, h=H2, w=W2, color=bg)
+            pack = h3.H3PartMatrixPack()
+            matrix, xform, rep, mw, mh, fc = pack.execute(
+                video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 15, True, 0.5, fill)
+            unstick = h3.H3PartMatrixUnstick()
+            (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
+            dev = float((out - video).abs().max())
+            self.assertLess(dev, 0.01,
+                            f"fill '{fill}' bled into the pasted patch (max deviation {dev:.4f})")
 
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
