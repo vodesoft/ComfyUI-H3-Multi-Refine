@@ -392,16 +392,22 @@ def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
     py2 = (part_box[3] - cby1) * sy
 
     d = mask_dilation
-    rx1 = int(max(0, math.floor(px1 - d)))
-    ry1 = int(max(0, math.floor(py1 - d)))
-    rx2 = int(min(cw, math.ceil(px2 + d)))
-    ry2 = int(min(ch, math.ceil(py2 + d)))
+    # mask_dilation is in SOURCE pixels (same scale as `feather`). Convert it to
+    # cell pixels for the extraction so the extracted region matches the paste
+    # region exactly; using the raw value in both scales stretches the content
+    # by the cell upscale factor (sx/sy), causing zoom/misalignment artifacts.
+    dx_cell = d * sx
+    dy_cell = d * sy
+    rx1 = int(max(0, math.floor(px1 - dx_cell)))
+    ry1 = int(max(0, math.floor(py1 - dy_cell)))
+    rx2 = int(min(cw, math.ceil(px2 + dx_cell)))
+    ry2 = int(min(ch, math.ceil(py2 + dy_cell)))
     if rx2 <= rx1 or ry2 <= ry1:
         return
     part_refined = refined[ry1:ry2, rx1:rx2, :]
 
-    src_w = max(1, int(round(px2 - px1 + 2 * d)))
-    src_h = max(1, int(round(py2 - py1 + 2 * d)))
+    src_w = max(1, int(round(px2 - px1 + 2 * dx_cell)))
+    src_h = max(1, int(round(py2 - py1 + 2 * dy_cell)))
     part_refined = part_refined.unsqueeze(0).permute(0, 3, 1, 2)
     part_refined = F.interpolate(part_refined, size=(src_h, src_w), mode="bilinear", align_corners=False)
     part_refined = part_refined.permute(0, 2, 3, 1).squeeze(0).clamp(0.0, 1.0)
@@ -445,7 +451,7 @@ class H3MultiRefineStitch:
                 "feather": ("INT", {"default": 8, "min": 0, "max": 128, "step": 2,
                     "tooltip": "Gaussian blur radius on the paste mask, in SOURCE pixels."}),
                 "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2,
-                    "tooltip": "Grow the part box before blurring, in canvas px, so the blend does not eat into the part."}),
+                    "tooltip": "Grow the part box before blurring, in SOURCE pixels, so the blend does not eat into the part."}),
                 "colour_match": ("BOOLEAN", {"default": True}),
                 "blend": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "1.0 = fully replace the part region with the refined crop."}),
@@ -776,7 +782,8 @@ class H3PartMatrixUnstick:
                 "transform": ("H3PARTMATRIX_XFORM",),
                 "feather": ("INT", {"default": 8, "min": 0, "max": 128, "step": 2,
                     "tooltip": "Gaussian blur radius on the paste mask, in source pixels."}),
-                "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2}),
+                "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2,
+                    "tooltip": "Grow the part box before blurring, in SOURCE pixels, so the blend does not eat into the part."}),
                 "colour_match": ("BOOLEAN", {"default": True}),
                 "blend": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
             },

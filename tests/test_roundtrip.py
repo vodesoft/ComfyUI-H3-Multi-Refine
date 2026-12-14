@@ -1,0 +1,125 @@
+"""Round-trip tests: verify pack -> unstick reconstructs the source video.
+
+These are the geometry guard-rails for the Part-Matrix flow. The test video is a
+multi-color pattern grid (high-frequency detail) so any placement/zoom error shows
+up as a large difference, and the movement cases exercise the temporal smoothing
+path. The identity round-trip (matrix fed back as its own "refined" input) must
+reproduce the source; a regression here means the crop/paste geometry is broken
+(e.g. the mask_dilation scale mismatch that stretched pasted content).
+"""
+import math
+import os
+import sys
+import unittest
+
+import torch
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from loader import load_nodes, make_keypoints, make_person  # noqa: E402
+
+h3 = load_nodes()
+
+W = H = 256
+N = 6
+
+# Identity round-trip MAD ceiling. Resampling blur alone gives ~0.0007; the
+# dilation-scale bug gave ~0.012, so 0.005 sits safely between the two.
+MAD_CEILING = 0.005
+
+# Per-part region ceiling. Small parts near the frame edge (feet) pick up more
+# crop->cell->paste resampling blur (~0.02); still far below a geometry error.
+REGION_MAD_CEILING = 0.025
+
+
+def make_pattern_grid_video(n=N, h=H, w=W, cell=32):
+    """Multi-color pattern grid video (high-frequency detail for geometry checks)."""
+    colors = [
+        (0.9, 0.1, 0.1), (0.1, 0.9, 0.1), (0.1, 0.1, 0.9), (0.9, 0.9, 0.1),
+        (0.1, 0.9, 0.9), (0.9, 0.1, 0.9), (0.5, 0.5, 0.5), (0.2, 0.6, 0.9),
+    ]
+    video = torch.zeros((n, h, w, 3))
+    for i in range(n):
+        for gy in range(0, h, cell):
+            for gx in range(0, w, cell):
+                ci = (gy // cell + gx // cell) % len(colors)
+                video[i, gy:min(gy + cell, h), gx:min(gx + cell, w), :] = torch.tensor(colors[ci])
+    return video
+
+
+def make_moving_keypoints(n=N, w=W, h=H, amplitude=30):
+    """Keypoints whose hands/feet/face oscillate across frames (exercises smoothing)."""
+    frames = []
+    for i in range(n):
+        t = i / max(1, n - 1)
+        dx = amplitude * math.sin(2 * math.pi * t)
+        p = make_person(
+            W=w, H=h,
+            hand_l=(40 + dx, 60),
+            hand_r=(200 - dx, 60),
+            foot_l=(60 + dx / 2, 220),
+            foot_r=(190 - dx / 2, 220),
+            face_c=(128 + dx / 3, 35),
+        )
+        frames.append({"people": [p], "canvas_width": w, "canvas_height": h})
+    return frames
+
+
+def roundtrip(video, kp, smooth_window=5):
+    """pack -> unstick with the matrix fed back as its own refined input."""
+    pack = h3.H3PartMatrixPack()
+    matrix, xform, rep, mw, mh, fc = pack.execute(
+        video, kp, 512, 256, 2.0, 32, smooth_window, 0.3, 0.5, 15, True, 0.5, "gray")
+    unstick = h3.H3PartMatrixUnstick()
+    (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
+    return out, xform
+
+
+class TestRoundTrip(unittest.TestCase):
+    def test_static_roundtrip_reconstructs(self):
+        video = make_pattern_grid_video()
+        out, _ = roundtrip(video, make_keypoints(N))
+        mad = float((out - video).abs().mean())
+        self.assertLess(mad, MAD_CEILING,
+                        f"static round-trip MAD {mad:.4f} too high (geometry broken?)")
+
+    def test_moving_roundtrip_reconstructs(self):
+        video = make_pattern_grid_video()
+        out, _ = roundtrip(video, make_moving_keypoints())
+        mad = float((out - video).abs().mean())
+        self.assertLess(mad, MAD_CEILING,
+                        f"moving round-trip MAD {mad:.4f} too high (geometry broken?)")
+
+    def test_smoothing_off_matches_smoothing_on(self):
+        """Smoothing must not change the reconstructed geometry (it cancels out)."""
+        video = make_pattern_grid_video()
+        kp = make_moving_keypoints()
+        out_off, _ = roundtrip(video, kp, smooth_window=1)
+        out_on, _ = roundtrip(video, kp, smooth_window=5)
+        # Both reconstruct the source; they should agree with each other closely.
+        self.assertLess(float((out_off - out_on).abs().mean()), MAD_CEILING)
+
+    def test_background_untouched(self):
+        """Regions far from every part must be bit-identical to the source."""
+        video = make_pattern_grid_video()
+        out, _ = roundtrip(video, make_keypoints(N))
+        # top-left corner is far from face/hands/feet
+        corner = (out[:, 0:12, 0:12, :] - video[:, 0:12, 0:12, :]).abs()
+        self.assertAlmostEqual(float(corner.max()), 0.0, places=4)
+
+    def test_paste_region_matches_source(self):
+        """Inside each part box the reconstruction must stay close to the source."""
+        video = make_pattern_grid_video()
+        out, xform = roundtrip(video, make_keypoints(N))
+        for i, meta in enumerate(xform["part_meta"]):
+            for name, (crop_box, part_box) in meta.items():
+                x1, y1 = max(0, int(part_box[0])), max(0, int(part_box[1]))
+                x2, y2 = min(W, int(part_box[2])), min(H, int(part_box[3]))
+                if x2 <= x1 or y2 <= y1:
+                    continue
+                region = (out[i, y1:y2, x1:x2, :] - video[i, y1:y2, x1:x2, :]).abs()
+                self.assertLess(float(region.mean()), REGION_MAD_CEILING,
+                                f"part {name} frame {i} region MAD too high")
+
+
+if __name__ == "__main__":
+    unittest.main()
