@@ -145,6 +145,28 @@ class TestRoundTrip(unittest.TestCase):
             self.assertLess(dev, 0.01,
                             f"fill '{fill}' bled into the pasted patch (max deviation {dev:.4f})")
 
+    def test_no_fill_contamination_parts_at_frame_edges(self):
+        """Parts near the frame edges must not pull the fill colour into
+        in-frame pixels. Regression: the flat fill was blended into in-frame
+        cell pixels by the bilinear resize footprint; the out-of-frame area is
+        now edge-replicated during the resize and painted afterwards."""
+        W2 = H2 = 768
+        bg = (0.2, 0.4, 0.8)
+        p = make_person(W=W2, H=H2, face_c=(400.3, 8.6), hand_l=(6.7, 300.3),
+                        hand_r=(760.4, 300.7), foot_l=(300.6, 760.4), foot_r=(500.3, 760.6))
+        kp = [{"people": [p], "canvas_width": W2, "canvas_height": H2} for _ in range(2)]
+
+        for fill in ("gray", "black", "white"):
+            video = make_uniform_video(n=2, h=H2, w=W2, color=bg)
+            pack = h3.H3PartMatrixPack()
+            matrix, xform, rep, mw, mh, fc = pack.execute(
+                video, kp, 512, 256, 2.0, 32, 1, 0.3, 0.5, 15, True, 0.5, fill)
+            unstick = h3.H3PartMatrixUnstick()
+            (out,) = unstick.execute(video, matrix, xform, 8, 12, False, 1.0)
+            dev = float((out - video).abs().max())
+            self.assertLess(dev, 0.01,
+                            f"fill '{fill}' contaminated in-frame pixels near frame edges (dev {dev:.4f})")
+
     def test_paste_region_matches_source(self):
         """Inside each part box the reconstruction must stay close to the source."""
         video = make_pattern_grid_video()

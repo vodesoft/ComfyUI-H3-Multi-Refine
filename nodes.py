@@ -232,7 +232,10 @@ def _aspect_box(box, aspect):
 
 def _crop_resize_padded(img, box, cw, ch, fill_val):
     """Crop img [H,W,C] (float 0-1) at box (float px, may extend outside the
-    frame), fill the out-of-frame region with `fill_val`, resize to (cw,ch).
+    frame), resize to (cw,ch). The out-of-frame region is painted with
+    `fill_val` AFTER resizing: during the resize it is edge-replicated, so the
+    bilinear footprint cannot blend the fill colour into in-frame pixels near
+    the frame boundary.
 
     The box aspect ratio is preserved: callers square/aspect-match the box
     first, so no stretching happens here.
@@ -241,15 +244,54 @@ def _crop_resize_padded(img, box, cw, ch, fill_val):
     H, W = img.shape[0], img.shape[1]
     ix1, iy1 = int(math.floor(x1)), int(math.floor(y1))
     ix2, iy2 = int(math.ceil(x2)), int(math.ceil(y2))
-    canvas = torch.full((max(1, iy2 - iy1), max(1, ix2 - ix1), img.shape[2]),
-                        fill_val, device=img.device, dtype=img.dtype)
+    iw, ih = max(1, ix2 - ix1), max(1, iy2 - iy1)
+    canvas = torch.empty((ih, iw, img.shape[2]), device=img.device, dtype=img.dtype)
     px1, py1 = max(0, ix1), max(0, iy1)
     px2, py2 = min(W, ix2), min(H, iy2)
     if px2 > px1 and py2 > py1:
         canvas[py1 - iy1:py2 - iy1, px1 - ix1:px2 - ix1, :] = img[py1:py2, px1:px2, :]
+        # Replicate the in-frame edges outward so the resize cannot blend fill
+        # colour into in-frame pixels near the frame boundary.
+        left = px1 - ix1
+        right = iw - (px2 - ix1)
+        top = py1 - iy1
+        bottom = ih - (py2 - iy1)
+        if left > 0:
+            canvas[:, :left, :] = canvas[:, left:left + 1, :]
+        if right > 0:
+            last_col = px2 - ix1 - 1
+            canvas[:, -right:, :] = canvas[:, last_col:last_col + 1, :]
+        if top > 0:
+            canvas[:top, :, :] = canvas[top:top + 1, :, :]
+        if bottom > 0:
+            last_row = py2 - iy1 - 1
+            canvas[-bottom:, :, :] = canvas[last_row:last_row + 1, :, :]
+    else:
+        canvas.fill_(fill_val)
     resized = F.interpolate(canvas.unsqueeze(0).permute(0, 3, 1, 2), size=(ch, cw),
                             mode="bilinear", align_corners=False)
-    return resized.permute(0, 2, 3, 1).squeeze(0).clamp(0.0, 1.0)
+    out = resized.permute(0, 2, 3, 1).squeeze(0).clamp(0.0, 1.0)
+    # Paint the fill colour into cell regions that map entirely outside the
+    # frame (round inward so in-frame pixels are never touched).
+    sx = cw / iw
+    sy = ch / ih
+    tx = (px1 - ix1) * sx   # cell col where source x=0 falls
+    bx = (px2 - ix1) * sx   # cell col where source x=W falls
+    ty = (py1 - iy1) * sy   # cell row where source y=0 falls
+    by = (py2 - iy1) * sy   # cell row where source y=H falls
+    n_top = max(0, min(int(math.floor(ty)), ch))
+    n_left = max(0, min(int(math.floor(tx)), cw))
+    b_start = max(0, min(int(math.ceil(by)), cw))
+    r_start = max(0, min(int(math.ceil(bx)), cw))
+    if n_top:
+        out[:n_top, :, :] = fill_val
+    if b_start < ch:
+        out[b_start:, :, :] = fill_val
+    if n_left:
+        out[:, :n_left, :] = fill_val
+    if r_start < cw:
+        out[:, r_start:, :] = fill_val
+    return out
 
 
 # ---------------------------------------------------------------------------
