@@ -172,9 +172,10 @@ def _part_instances(person, part, confidence, W, H, face_margin=0.5,
 
     elif part == "feet":
         # COCO-WholeBody: RAnkle=10, LAnkle=13; right toes 21-23, left toes 18-20.
-        # Feet use a lower confidence threshold than the global one: toe/heel
-        # keypoints are often weak, and filtering them at `confidence` shrinks
-        # the box to the ankle, leaving the toes outside the refined region.
+        # Feet use their own threshold (`foot_confidence`): toe/heel keypoints are
+        # often weak, and filtering them at the global `confidence` shrinks the box
+        # to the ankle, leaving the toes outside the refined region; too low a value
+        # admits false feet on trousers/clothing.
         for ankle, toes, name in ((10, (21, 22, 23), "foot R"),
                                   (13, (18, 19, 20), "foot L")):
             triplets = []
@@ -284,7 +285,7 @@ def _crop_resize_padded(img, box, cw, ch, fill_val):
     by = (py2 - iy1) * sy   # cell row where source y=H falls
     n_top = max(0, min(int(math.floor(ty)), ch))
     n_left = max(0, min(int(math.floor(tx)), cw))
-    b_start = max(0, min(int(math.ceil(by)), cw))
+    b_start = max(0, min(int(math.ceil(by)), ch))
     r_start = max(0, min(int(math.ceil(bx)), cw))
     if n_top:
         out[:n_top, :, :] = fill_val
@@ -404,7 +405,10 @@ def _colour_match(src, dst):
 
 def _paste_region(out, i, part_box, crop_box, refined, cw, ch, W, H,
                   feather, mask_dilation, colour_match, blend):
-    """Paste refined crop region back into frame i of `out` at part_box."""
+    """Paste the refined crop (the square crop zone) back into frame i of `out`.
+
+    The paste region is `crop_box` clamped to the frame; `part_box` and
+    `mask_dilation` are unused (legacy rectangular paste)."""
     cbx1, cby1, cbx2, cby2 = crop_box
     cbw, cbh = cbx2 - cbx1, cby2 - cby1
     if cbw <= 0 or cbh <= 0:
@@ -494,9 +498,11 @@ class H3MultiRefineStitch:
                 "refined_crops": ("IMAGE",),
                 "transform": ("H3MULTIREFINE_XFORM",),
                 "feather": ("INT", {"default": 8, "min": 0, "max": 128, "step": 2,
-                    "tooltip": "Gaussian blur radius on the paste mask, in SOURCE pixels."}),
+                    "tooltip": "Width of the linear fade ramp at the paste region's border, in SOURCE pixels. "
+                               "Sides clamped to the screen border do not fade."}),
                 "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2,
-                    "tooltip": "Grow the part box before blurring, in SOURCE pixels, so the blend does not eat into the part."}),
+                    "tooltip": "Unused (legacy rectangular paste). Kept for workflow compatibility; the "
+                               "square paste-back ignores it."}),
                 "colour_match": ("BOOLEAN", {"default": True}),
                 "blend": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05,
                     "tooltip": "1.0 = fully replace the part region with the refined crop."}),
@@ -842,9 +848,11 @@ class H3PartMatrixUnstick:
                 "refined_matrix": ("IMAGE",),
                 "transform": ("H3PARTMATRIX_XFORM",),
                 "feather": ("INT", {"default": 8, "min": 0, "max": 128, "step": 2,
-                    "tooltip": "Gaussian blur radius on the paste mask, in source pixels."}),
+                    "tooltip": "Width of the linear fade ramp at the paste region's border, in SOURCE pixels. "
+                               "Sides clamped to the screen border do not fade."}),
                 "mask_dilation": ("INT", {"default": 12, "min": 0, "max": 256, "step": 2,
-                    "tooltip": "Grow the part box before blurring, in SOURCE pixels, so the blend does not eat into the part."}),
+                    "tooltip": "Unused (legacy rectangular paste). Kept for workflow compatibility; the "
+                               "square paste-back ignores it."}),
                 "colour_match": ("BOOLEAN", {"default": True}),
                 "blend": ("FLOAT", {"default": 1.0, "min": 0.0, "max": 1.0, "step": 0.05}),
             },
@@ -863,6 +871,10 @@ class H3PartMatrixUnstick:
 
         out = base_images.clone()
         for i in range(N):
+            if i >= refined_matrix.shape[0]:
+                # The refine chain returned fewer frames than the base batch;
+                # leave the remaining frames untouched instead of indexing out of range.
+                break
             meta = part_meta[i] if i < len(part_meta) else {}
             for name, (crop_box, part_box) in meta.items():
                 cell = cells.get(name)

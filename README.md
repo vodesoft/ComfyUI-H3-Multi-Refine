@@ -131,8 +131,8 @@ Pastes each refined crop back into its source frame.
 | `base_images` | — | The original frames (IMAGE). |
 | `refined_crops` | — | The refined crops (IMAGE), same order as the crop node's output. |
 | `transform` | — | The transform from the crop node. |
-| `feather` | `8` | Gaussian blur radius on the paste mask, in source pixels. Larger = softer seam. |
-| `mask_dilation` | `12` | Grow the part box before blurring, in canvas px, so the blend does not eat into the part. |
+| `feather` | `8` | Width of the linear fade ramp at the paste region's border, in source pixels. Sides clamped to the screen border do not fade. |
+| `mask_dilation` | `12` | Unused (legacy rectangular paste); kept for workflow compatibility. |
 | `colour_match` | `true` | Transfer the base region's mean/std onto the refined patch so the paste does not shift colour. |
 | `blend` | `1.0` | 1.0 = fully replace the part region; lower = blend with the original. |
 
@@ -154,6 +154,72 @@ Draws a labelled box per part instance on your frames, for verifying detection.
 | `confidence` | `0.3` | Minimum keypoint confidence. |
 
 **Outputs:** `images` (IMAGE), `report` (STRING, per-part drawn/skipped counts).
+
+---
+
+### H3 Part Matrix Pack / Unstick
+
+The crop → refine → stitch pair above refines each part as a separate crop, so the refine batch is
+up to 2× the frame count for hands/feet. The **Part-Matrix** flow packs every part of a frame into
+ONE "matrix" frame (a grid), refines that single frame once, then unpacks and stitches each part
+back — one H3 pass per frame regardless of how many parts are visible.
+
+Layout (`face_left`): the face gets a large cell on the left; hands and feet occupy a 2×2 block on
+the right.
+
+```mermaid
+flowchart LR
+    V[Load video] --> D["DWPose whole-body<br/>(POSE_KEYPOINT)"]
+    D --> P["Part Matrix Pack<br/>one grid frame per video frame"]
+    P --> R["H3 img2img refine<br/>(your model chain)"]
+    R --> U["Part Matrix Unstick<br/>paste each cell back"]
+    U --> O[Output video]
+```
+
+#### H3 Part Matrix Pack
+
+| Input | Default | What it does |
+|---|---|---|
+| `images` | — | The source frames (IMAGE). |
+| `keypoints` | — | DWPose `POSE_KEYPOINT` output. |
+| `face_cell` | `512` | Face cell size (px); the face gets more space than the limbs. |
+| `limb_cell` | `256` | Hand/foot cell size (px). |
+| `face_crop_factor` | `1.2` | Crop side as a multiple of the face box. |
+| `hand_crop_factor` | `1.5` | Crop side as a multiple of each hand box. |
+| `foot_crop_factor` | `1.5` | Crop side as a multiple of each foot box. |
+| `fade_margin` | `32` | Extra space (source px) around the crop so the unstick fade zone lies outside the part. |
+| `smooth_window` | `5` | Centered moving-average window (frames) over each part's box trajectory; 1 = off. |
+| `confidence` | `0.3` | Minimum keypoint confidence for hands/person. |
+| `face_confidence` | `0.5` | Minimum confidence for a face landmark to count. |
+| `foot_confidence` | `0.5` | Minimum confidence for a foot keypoint. Keep at `confidence` or higher: lower values make DWPose detect false feet on trousers/clothing. |
+| `min_face_kp` | `15` | Minimum number of high-confidence face landmarks required. |
+| `offscreen_guard` / `min_visible` | `true` / `0.5` | Skip instances whose box is mostly outside the frame. |
+| `fill` | `gray` | Fill colour for cells whose part is not detected. |
+
+**Outputs:** `matrix` (IMAGE, one grid frame per source frame), `transform` (H3PARTMATRIX_XFORM),
+`report` (STRING), `matrix_w`, `matrix_h`, `frame_count`.
+
+#### H3 Part Matrix Unstick
+
+Pastes each refined cell back into its source frame. The paste region is the **square crop zone**
+(the whole cell's source area), not a rectangle derived from the part box, so the entire part —
+including weak toe keypoints — is refined and stitched back. Detection is unchanged.
+
+| Input | Default | What it does |
+|---|---|---|
+| `base_images` | — | The original frames (IMAGE). |
+| `refined_matrix` | — | The refined matrix (IMAGE), same frame count as the base. |
+| `transform` | — | The transform from the pack node. |
+| `feather` | `8` | Width of the linear fade ramp at the paste region's border, in source pixels. Sides clamped to the screen border do not fade. |
+| `mask_dilation` | `12` | Unused (legacy rectangular paste); kept for workflow compatibility. |
+| `colour_match` | `true` | Transfer the base region's mean/std onto the refined patch. Set `false` to keep the refined colours exactly (e.g. for visualisation). |
+| `blend` | `1.0` | 1.0 = fully replace the paste region; lower = blend with the original. |
+
+**Output:** `images` (IMAGE).
+
+**Border behaviour.** A paste-region side that is clamped to the screen border (e.g. feet at the
+frame bottom) has no original image outside it to blend into, so it is excluded from the fade and
+stays full strength to the edge; interior sides fade over `feather` pixels.
 
 ---
 

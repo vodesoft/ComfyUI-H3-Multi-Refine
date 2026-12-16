@@ -281,6 +281,23 @@ class TestCropResizePadded(unittest.TestCase):
         out = h3._crop_resize_padded(img, (10, 10, 30, 30), 32, 32, 0.5)
         self.assertEqual(tuple(out.shape), (32, 32, 3))
 
+    def test_tall_canvas_no_fill_bleed_into_in_frame_rows(self):
+        """Regression: the bottom-fill clamp used the width (cw) for a row
+        coordinate, so on a tall canvas (cw < ch) fill was painted over in-frame
+        rows. The clamp must use the height (ch)."""
+        import torch
+        H, W = 400, 128
+        img = torch.full((H, W, 3), 0.2)
+        img[0:300, :, :] = 0.9  # in-frame content in the top 300 rows
+        # Box extends below the frame; cw=128 < ch=1344 (tall canvas).
+        out = h3._crop_resize_padded(img, (0.0, 0.0, 128.0, 600.0), 128, 1344, 0.5)
+        # Source y=H(400) maps to cell row by = 1344*400/600 = 896; rows 0..895
+        # are in-frame and must NOT be pure fill.
+        inframe = out[128:896, :, :]
+        pure_fill = (inframe == 0.5).all(dim=2).float().mean().item()
+        self.assertLess(pure_fill, 0.01,
+                        f"{pure_fill:.3f} of in-frame rows painted pure fill (bleed)")
+
 
 if __name__ == "__main__":
     unittest.main()

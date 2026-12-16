@@ -179,6 +179,21 @@ class TestPartMatrixUnstick(unittest.TestCase):
         diff = (out - imgs).abs().sum(dim=(1, 2, 3))
         self.assertTrue(all(d > 0 for d in diff.tolist()))
 
+    def test_short_refined_batch_does_not_crash(self):
+        """A refine chain that returns fewer frames than the base batch must not
+        raise; the missing frames are left as the base images."""
+        imgs = rand_images()
+        kp = make_keypoints(N)
+        pack = h3.H3PartMatrixPack()
+        matrix, xform, _, _, _, _ = pack.execute(
+            imgs, kp, 512, 256, 1.5, 2.0, 2.0, 32, 5, 0.3, 0.5, 0.1, 15, True, 0.5, "gray")
+        short = matrix[: N - 1]  # one frame short
+        unstick = h3.H3PartMatrixUnstick()
+        (out,) = unstick.execute(imgs, short, xform, 8, 12, False, 1.0)
+        self.assertEqual(out.shape, imgs.shape)
+        # The last frame has no refined data -> must equal the base exactly.
+        self.assertTrue(torch.equal(out[N - 1], imgs[N - 1]))
+
 
 if __name__ == "__main__":
     unittest.main()
